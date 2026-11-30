@@ -10,11 +10,21 @@ import {
 } from './auth.js';
 
 // ---------------------------------------------------------------- router
+// Patterns like '/api/rooms/:id' are matched segment by segment.
 const routes = [];
 function route(method, pattern, handler) {
-  const keys = [];
-  const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)')) + '$');
-  routes.push({ method, re, keys, handler });
+  routes.push({ method, parts: pattern.split('/'), handler });
+}
+function matchRoute(parts, pathParts) {
+  if (parts.length !== pathParts.length) return null;
+  const params = {};
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].startsWith(':')) {
+      if (!pathParts[i]) return null;
+      params[parts[i].slice(1)] = decodeURIComponent(pathParts[i]);
+    } else if (parts[i] !== pathParts[i]) return null;
+  }
+  return params;
 }
 
 export async function handleApi(req, res, url) {
@@ -27,9 +37,10 @@ export async function handleApi(req, res, url) {
     const user = currentUser(req);
     if (!user && authEnabled()) throw new HttpError(401, 'Daxil olmaq lazımdır', 'unauthorized');
     let found = null;
+    const pathParts = url.pathname.split('/');
     for (const r of routes) {
-      const m = r.method === req.method && url.pathname.match(r.re);
-      if (m) { found = { r, params: Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])])) }; break; }
+      const params = r.method === req.method ? matchRoute(r.parts, pathParts) : null;
+      if (params) { found = { r, params }; break; }
     }
     if (!found) throw new HttpError(404, 'Tapılmadı');
     const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : {};

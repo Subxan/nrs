@@ -126,3 +126,34 @@ test('refuses to open to the network without accounts', () => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, /staff account/);
 });
+
+test('first start on a new server creates the initial accounts once', async () => {
+  const dbPath = path.join(dir, 'initial.db');
+  const start = (password) => new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, ['server.js'], {
+      env: { ...process.env, PORT: '3996', HOST: '0.0.0.0', DB_PATH: dbPath, INITIAL_USERS: 'Alpha, Beta', INITIAL_PASSWORD: password },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    p.stdout.on('data', (d) => { out += d; if (out.includes('running at')) resolve({ p, out }); });
+    p.on('exit', (code) => reject(new Error(`exited ${code}: ${out}`)));
+  });
+  const loginAt = (u, pw) => fetch('http://127.0.0.1:3996/api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: pw }),
+  }).then((r) => r.status);
+
+  const first = await start('initial-pass-1');
+  assert.match(first.out, /Created initial staff accounts: Alpha, Beta/);
+  assert.equal(await loginAt('Alpha', 'initial-pass-1'), 200);
+  assert.equal(await loginAt('Beta', 'initial-pass-1'), 200);
+  first.p.removeAllListeners('exit'); first.p.kill();
+  await new Promise((r) => first.p.once('close', r));
+
+  // Restarting with another INITIAL_PASSWORD must not touch existing accounts.
+  const second = await start('different-pass');
+  assert.doesNotMatch(second.out, /Created initial/);
+  assert.equal(await loginAt('Alpha', 'initial-pass-1'), 200);
+  assert.equal(await loginAt('Alpha', 'different-pass'), 401);
+  second.p.removeAllListeners('exit'); second.p.kill();
+  await new Promise((r) => second.p.once('close', r));
+});

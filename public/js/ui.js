@@ -13,7 +13,11 @@ const SYMBOLS = { AZN: '₼', USD: '$', EUR: '€', GBP: '£', RUB: '₽', TRY: 
 export function money(cents) {
   const neg = (cents || 0) < 0;
   const [int, frac] = (Math.abs(cents || 0) / 100).toFixed(2).split('.');
-  const grouped = int.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  let grouped = '';
+  for (let i = 0; i < int.length; i++) {
+    if (i > 0 && (int.length - i) % 3 === 0) grouped += '\u00a0';
+    grouped += int[i];
+  }
   return `${neg ? '−' : ''}${grouped},${frac} ${SYMBOLS[settings.currency] || settings.currency}`;
 }
 

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handleApi } from './src/api.js';
-import { authEnabled } from './src/auth.js';
+import { authEnabled, createInitialUsers } from './src/auth.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -12,8 +12,11 @@ const PORT = Number(process.env.PORT) || 3000;
 // that requires at least one staff account so the hotel's data is behind the login.
 const HOST = process.env.HOST || '127.0.0.1';
 
+const created = createInitialUsers();
+if (created.length) console.log(`Created initial staff accounts: ${created.join(', ')}`);
+
 if (!authEnabled() && !['127.0.0.1', 'localhost', '::1'].includes(HOST)) {
-  console.error(`Refusing to listen on ${HOST} without a login. Add a staff account first: npm run user -- <name>`);
+  console.error(`Refusing to listen on ${HOST} without a login. Add a staff account first: npm run user -- <name>, or set INITIAL_USERS and INITIAL_PASSWORD`);
   process.exit(1);
 }
 

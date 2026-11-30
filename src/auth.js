@@ -69,6 +69,17 @@ export function createUser(username, password) {
   }
 }
 
+/**
+ * First start on a new server: when no accounts exist yet, create the ones named in INITIAL_USERS
+ * ("Subhan,Cavidan") with the password in INITIAL_PASSWORD. Ignored once any account exists, so
+ * passwords changed later in the app are never overwritten.
+ */
+export function createInitialUsers(env = process.env) {
+  const names = (env.INITIAL_USERS || '').split(',').map((n) => n.trim()).filter(Boolean);
+  if (!names.length || !env.INITIAL_PASSWORD || userCount() > 0) return [];
+  return names.map((n) => createUser(n, env.INITIAL_PASSWORD).username);
+}
+
 /** Changing a password signs that person out everywhere. */
 export function setPassword(userId, password) {
   const hash = hashPassword(validPassword(password));
