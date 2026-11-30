@@ -1,6 +1,7 @@
 import { get, post } from './api.js';
 import { settings, esc, toast, handleForm } from './ui.js';
 import { openReservationForm } from './actions.js';
+import { initTheme } from './theme.js';
 import { frontDesk } from './views/frontdesk.js';
 import { roomMap } from './views/map.js';
 import { reservationList } from './views/reservations.js';
@@ -95,6 +96,7 @@ window.addEventListener('hashchange', () => !loggedOut() && render());
 window.addEventListener('data-changed', () => !loggedOut() && render());
 window.addEventListener('auth-required', () => !loggedOut() && showLogin());
 document.getElementById('new-res').addEventListener('click', () => openReservationForm());
+initTheme(document.getElementById('theme-switch'));
 document.getElementById('logout').addEventListener('click', async () => {
   await post('/auth/logout').catch(() => {});
   showLogin();

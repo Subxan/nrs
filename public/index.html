@@ -6,6 +6,14 @@
   <title>Otel idarəetməsi</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231e293b'/><text x='16' y='22' font-size='17' text-anchor='middle' fill='white' font-family='system-ui' font-weight='700'>H</text></svg>">
   <link rel="stylesheet" href="/css/styles.css">
+  <script>
+    // Apply the saved theme before the page draws (see js/theme.js).
+    (function () {
+      var t = localStorage.getItem('theme') || 'system';
+      var dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    })();
+  </script>
 </head>
 <body>
   <aside class="sidebar">
@@ -18,6 +26,7 @@
       <a href="#/settings" data-nav="/settings">Ayarlar</a>
     </nav>
     <button class="btn primary new-res" id="new-res">+ Yeni rezervasiya</button>
+    <div class="theme-switch" id="theme-switch" role="group" aria-label="Rəng rejimi"></div>
     <div class="user-box"><span id="whoami"></span><button class="logout" id="logout" hidden>Hesabdan çıx</button></div>
   </aside>
   <main id="view" class="content"></main>
