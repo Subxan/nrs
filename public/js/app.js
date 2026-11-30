@@ -1,0 +1,105 @@
+import { get, post } from './api.js';
+import { settings, esc, toast, handleForm } from './ui.js';
+import { openReservationForm } from './actions.js';
+import { frontDesk } from './views/frontdesk.js';
+import { roomMap } from './views/map.js';
+import { reservationList } from './views/reservations.js';
+import { reservationDetail } from './views/reservation.js';
+import { moneyPage } from './views/money.js';
+import { settingsPage } from './views/settings.js';
+
+const routes = [
+  [/^\/$/, frontDesk, '/'],
+  [/^\/map$/, roomMap, '/map'],
+  [/^\/reservations$/, reservationList, '/reservations'],
+  [/^\/reservations\/(\d+)$/, reservationDetail, '/reservations'],
+  [/^\/money$/, moneyPage, '/money'],
+  [/^\/settings$/, settingsPage, '/settings'],
+];
+
+const view = document.getElementById('view');
+let renderId = 0;
+
+async function render() {
+  const id = ++renderId;
+  const [path, qs = ''] = (location.hash.slice(1) || '/').split('?');
+  const match = routes.find(([re]) => re.test(path));
+  if (!match) { location.hash = '#/'; return; }
+  const [re, page, nav] = match;
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav));
+  const ctx = {
+    params: path.match(re).slice(1),
+    query: Object.fromEntries(new URLSearchParams(qs)),
+    isCurrent: () => id === renderId,
+    setQuery(q) {
+      const merged = new URLSearchParams({ ...ctx.query, ...q });
+      for (const [k, v] of [...merged]) if (v === '' || v == null) merged.delete(k);
+      const s = merged.toString();
+      history.replaceState(null, '', `#${path}${s ? '?' + s : ''}`);
+      Object.assign(ctx.query, q);
+    },
+  };
+  try {
+    await page(view, ctx);
+  } catch (e) {
+    if (id === renderId) view.innerHTML = `<div class="page"><div class="error-box">Səhifəni yükləmək alınmadı: ${esc(e.message)}</div></div>`;
+  }
+}
+
+export async function loadSettings() {
+  Object.assign(settings, await get('/settings'));
+  document.getElementById('hotel-name').textContent = settings.hotel_name;
+  document.title = `${settings.hotel_name} · Otel idarəetməsi`;
+}
+
+// ---------------------------------------------------------------- login
+export const currentUser = { value: null };
+const loggedOut = () => document.body.classList.contains('logged-out');
+
+function showLogin(hotelName = settings.hotel_name) {
+  document.querySelectorAll('.modal-backdrop').forEach((m) => m.remove());
+  document.body.classList.add('logged-out');
+  renderId++; // cancel any page that is still loading
+  view.innerHTML = `
+    <div class="login-wrap">
+      <form class="login-card form">
+        <span class="brand-mark">H</span>
+        <div><h1>${esc(hotelName)}</h1><p class="sub">Davam etmək üçün hesabınıza daxil olun.</p></div>
+        <label class="field"><span>İstifadəçi adı</span><input name="username" autocomplete="username" autocapitalize="off" required></label>
+        <label class="field"><span>Şifrə</span><input type="password" name="password" autocomplete="current-password" required></label>
+        <div class="form-error" hidden></div>
+        <button type="submit" class="btn primary">Daxil ol</button>
+      </form>
+    </div>`;
+  const form = view.querySelector('form');
+  form.username.focus();
+  handleForm(form, async ({ username, password }) => {
+    await post('/auth/login', { username, password });
+    document.body.classList.remove('logged-out');
+    await start();
+  });
+}
+
+async function start() {
+  const me = await get('/auth/me');
+  document.getElementById('logout').hidden = !me.auth_enabled;
+  document.getElementById('whoami').textContent = me.user ? me.user.username : '';
+  currentUser.value = me.user;
+  if (me.auth_enabled && !me.logged_in) return showLogin(me.hotel_name);
+  document.body.classList.remove('logged-out');
+  await loadSettings().catch((e) => toast(e.message, 'error'));
+  render();
+}
+
+window.addEventListener('hashchange', () => !loggedOut() && render());
+window.addEventListener('data-changed', () => !loggedOut() && render());
+window.addEventListener('auth-required', () => !loggedOut() && showLogin());
+document.getElementById('new-res').addEventListener('click', () => openReservationForm());
+document.getElementById('logout').addEventListener('click', async () => {
+  await post('/auth/logout').catch(() => {});
+  showLogin();
+});
+
+start().catch((e) => {
+  view.innerHTML = `<div class="page"><div class="error-box">Serverə qoşulmaq alınmadı: ${esc(e.message)}</div></div>`;
+});

@@ -1,0 +1,157 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const PORT = 3999;
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-test-'));
+let server;
+
+const base = `http://127.0.0.1:${PORT}/api`;
+async function call(method, url, body) {
+  const res = await fetch(base + url, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, data: await res.json() };
+}
+const get = (u) => call('GET', u);
+const post = (u, b = {}) => call('POST', u, b);
+
+const pad = (n) => String(n).padStart(2, '0');
+const d = (offset) => {
+  const x = new Date();
+  x.setDate(x.getDate() + offset);
+  return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+};
+
+before(async () => {
+  server = spawn(process.execPath, ['server.js'], {
+    env: { ...process.env, PORT, DB_PATH: path.join(dir, 'test.db') },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  await new Promise((resolve) => server.stdout.once('data', resolve));
+});
+after(() => {
+  server.kill();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('seeds the hotel room layout', async () => {
+  const { data } = await get('/rooms');
+  assert.equal(data.length, 33);
+  assert.ok(!data.some((r) => r.number === '209' || r.number === '210'));
+  assert.deepEqual([...new Set(data.map((r) => r.floor))], [1, 2, 3]);
+  const pos = (n) => { const r = data.find((x) => x.number === n); return [r.map_row, r.map_col, r.map_span]; };
+  assert.deepEqual(pos('106'), [1, 6, 1]);
+  assert.deepEqual(pos('211'), [2, 3, 1]);
+  assert.deepEqual(pos('216'), [2, 8, 1]);
+  assert.deepEqual(pos('311'), [2, 3, 2]);
+  assert.deepEqual(pos('313'), [2, 7, 2]);
+});
+
+test('full stay: book, block overlap, check in, charge, check out', async () => {
+  const rooms = (await get('/rooms')).data;
+  const room = rooms.find((r) => r.number === '206');
+
+  const created = await post('/reservations', {
+    guest_name: 'Hafiz', phone: '050 669 72 46', adults: 2, room_id: room.id,
+    check_in: d(0), check_out: d(2), rate: 6000, deposit: 2000, deposit_method: 'cash',
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const id = created.data.id;
+  assert.equal(created.data.total, 12000);
+  assert.equal(created.data.due, 10000);
+
+  const overlap = await post('/reservations', {
+    guest_name: 'Other', room_id: room.id, check_in: d(1), check_out: d(3),
+  });
+  assert.equal(overlap.status, 409);
+
+  const back2back = await post('/reservations', {
+    guest_name: 'Next guest', room_id: room.id, check_in: d(2), check_out: d(3),
+  });
+  assert.equal(back2back.status, 200);
+
+  const avail = (await get(`/availability?check_in=${d(0)}&check_out=${d(1)}`)).data;
+  assert.equal(avail.find((r) => r.id === room.id).available, false);
+
+  let map = (await get('/map')).data;
+  assert.equal(map.rooms.find((r) => r.id === room.id).state, 'arriving');
+
+  const ci = await post(`/reservations/${id}/checkin`);
+  assert.equal(ci.status, 200, JSON.stringify(ci.data));
+  assert.equal(ci.data.status, 'checked_in');
+  assert.equal(ci.data.charges, 12000);
+  assert.equal(ci.data.due, 10000);
+
+  map = (await get('/map')).data;
+  assert.equal(map.rooms.find((r) => r.id === room.id).state, 'occupied');
+
+  const minibar = await post('/transactions', {
+    reservation_id: id, type: 'charge', category: 'Minibar', amount: 1500,
+  });
+  assert.equal(minibar.status, 200);
+
+  // Same-day departure is billed one night instead of the planned two.
+  const preview = (await get(`/reservations/${id}/checkout`)).data;
+  assert.equal(preview.nights, 1);
+  assert.equal(preview.balance, 6000 + 1500 - 2000);
+
+  const refused = await post(`/reservations/${id}/checkout`);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.data.code, 'balance_due');
+  assert.equal((await get(`/reservations/${id}`)).data.status, 'checked_in', 'refused checkout must roll back');
+
+  const out = await post(`/reservations/${id}/checkout`, { payment: { amount: 5500, method: 'card' } });
+  assert.equal(out.status, 200, JSON.stringify(out.data));
+  assert.equal(out.data.status, 'checked_out');
+  assert.equal(out.data.due, 0);
+  assert.equal(out.data.check_out, d(1));
+
+  const after = (await get('/rooms')).data.find((r) => r.id === room.id);
+  assert.equal(after.housekeeping, 'dirty');
+
+  const dirtyCheckin = await post('/reservations', {
+    guest_name: 'Walk-in', room_id: room.id, check_in: d(1), check_out: d(2),
+  });
+  assert.equal(dirtyCheckin.status, 200);
+
+  const sum = (await get(`/reports/summary?from=${d(0)}&to=${d(0)}`)).data;
+  assert.equal(sum.revenue.byCategory.Otaq, 6000);
+  assert.equal(sum.revenue.byCategory.Minibar, 1500);
+  assert.equal(sum.cash.in, 7500);
+  assert.equal(sum.cash.byMethod.card.in, 5500);
+});
+
+test('dirty room needs confirmation to check in', async () => {
+  const room = (await get('/rooms')).data.find((r) => r.number === '101');
+  await post(`/rooms/${room.id}/housekeeping`, { status: 'dirty' });
+  const r = (await post('/reservations', { guest_name: 'Mamed', room_id: room.id, check_in: d(0), check_out: d(1) })).data;
+  const first = await post(`/reservations/${r.id}/checkin`);
+  assert.equal(first.data.code, 'room_dirty');
+  const forced = await post(`/reservations/${r.id}/checkin`, { force: true });
+  assert.equal(forced.data.status, 'checked_in');
+});
+
+test('cannot check in early or cancel after arrival', async () => {
+  const room = (await get('/rooms')).data.find((r) => r.number === '310');
+  const r = (await post('/reservations', { guest_name: 'Future', room_id: room.id, check_in: d(5), check_out: d(6) })).data;
+  assert.equal((await post(`/reservations/${r.id}/checkin`)).status, 400);
+  assert.equal((await post(`/reservations/${r.id}/cancel`)).data.status, 'cancelled');
+  assert.equal((await post(`/reservations/${r.id}/cancel`)).status, 400);
+});
+
+test('expenses and validation', async () => {
+  const e = await post('/transactions', { type: 'expense', category: 'Utilities', amount: 3000, method: 'transfer' });
+  assert.equal(e.status, 200);
+  assert.equal((await post('/transactions', { type: 'expense', amount: -5 })).status, 400);
+  assert.equal((await post('/reservations', { guest_name: '', room_id: 1, check_in: d(0), check_out: d(1) })).status, 400);
+  assert.equal((await post('/reservations', { guest_name: 'X', room_id: 1, check_in: d(1), check_out: d(1) })).status, 400);
+  const fd = (await get('/frontdesk')).data;
+  assert.equal(fd.stats.rooms, 33);
+  assert.ok(fd.inhouse.length >= 1);
+});

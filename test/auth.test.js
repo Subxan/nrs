@@ -1,0 +1,128 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const PORT = 3998;
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-auth-'));
+const DB_PATH = path.join(dir, 'auth.db');
+const base = `http://127.0.0.1:${PORT}/api`;
+let server;
+
+async function call(method, url, { body, cookie, headers = {} } = {}) {
+  const res = await fetch(base + url, {
+    method,
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, data: await res.json(), setCookie: res.headers.get('set-cookie') };
+}
+async function login(username, password, headers) {
+  const r = await call('POST', '/auth/login', { body: { username, password }, headers });
+  return { ...r, cookie: r.setCookie ? r.setCookie.split(';')[0] : null };
+}
+
+before(async () => {
+  server = spawn(process.execPath, ['server.js'], {
+    env: { ...process.env, PORT, DB_PATH },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  await new Promise((resolve) => server.stdout.once('data', resolve));
+});
+after(() => {
+  server.kill();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('open with no accounts; the first account turns the login on', async () => {
+  let me = (await call('GET', '/auth/me')).data;
+  assert.deepEqual([me.auth_enabled, me.logged_in], [false, true]);
+  assert.equal((await call('GET', '/rooms')).status, 200);
+
+  const created = await call('POST', '/users', { body: { username: 'Anna', password: 'first-pass-1' } });
+  assert.equal(created.status, 200);
+  assert.equal(created.data.password_hash, undefined, 'hash must never be sent out');
+
+  me = (await call('GET', '/auth/me')).data;
+  assert.deepEqual([me.auth_enabled, me.logged_in], [true, false]);
+  for (const [m, u] of [['GET', '/rooms'], ['GET', '/users'], ['GET', '/frontdesk'], ['POST', '/transactions'], ['POST', '/users']]) {
+    const r = await call(m, u, { body: m === 'POST' ? { type: 'expense', amount: 100, username: 'x', password: 'xxxxxxxx' } : undefined });
+    assert.equal(r.status, 401, `${m} ${u}`);
+  }
+});
+
+test('login checks username and password; usernames ignore case', async () => {
+  assert.equal((await login('Anna', 'wrong-pass')).data.code, 'bad_password');
+  assert.equal((await login('Nobody', 'first-pass-1')).data.code, 'bad_password');
+
+  const ok = await login('anna', 'first-pass-1');
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.user.username, 'Anna');
+  assert.match(ok.setCookie, /HttpOnly/);
+  assert.match(ok.setCookie, /SameSite=Lax/);
+  assert.equal((await call('GET', '/rooms', { cookie: ok.cookie })).status, 200);
+  assert.equal((await call('GET', '/auth/me', { cookie: ok.cookie })).data.user.username, 'Anna');
+
+  const https = await login('Anna', 'first-pass-1', { 'X-Forwarded-Proto': 'https' });
+  assert.match(https.setCookie, /Secure/);
+
+  await call('POST', '/auth/logout', { cookie: ok.cookie });
+  assert.equal((await call('GET', '/rooms', { cookie: ok.cookie })).status, 401);
+});
+
+test('managing accounts', async () => {
+  const { cookie } = await login('Anna', 'first-pass-1');
+  assert.equal((await call('POST', '/users', { cookie, body: { username: 'Ben', password: 'short' } })).status, 400);
+  assert.equal((await call('POST', '/users', { cookie, body: { username: 'has space', password: 'long-enough' } })).status, 400);
+  const ben = await call('POST', '/users', { cookie, body: { username: 'Ben', password: 'ben-pass-123' } });
+  assert.equal(ben.status, 200);
+  assert.equal((await call('POST', '/users', { cookie, body: { username: 'BEN', password: 'another-pass' } })).status, 409);
+
+  const users = (await call('GET', '/users', { cookie })).data;
+  assert.deepEqual(users.map((u) => u.username), ['Anna', 'Ben']);
+  assert.ok(users.every((u) => u.password_hash === undefined));
+
+  // Changing Ben's password signs Ben out and the old password stops working.
+  const benSession = (await login('Ben', 'ben-pass-123')).cookie;
+  assert.equal((await call('PUT', `/users/${ben.data.id}/password`, { cookie, body: { password: 'ben-new-pass' } })).status, 200);
+  assert.equal((await call('GET', '/rooms', { cookie: benSession })).status, 401);
+  assert.equal((await login('Ben', 'ben-pass-123')).status, 401);
+  const benNew = (await login('Ben', 'ben-new-pass')).cookie;
+
+  // You can't delete yourself; deleting someone else ends their session.
+  const annaId = users.find((u) => u.username === 'Anna').id;
+  assert.equal((await call('DELETE', `/users/${annaId}`, { cookie })).status, 400);
+  assert.equal((await call('DELETE', `/users/${ben.data.id}`, { cookie })).status, 200);
+  assert.equal((await call('GET', '/rooms', { cookie: benNew })).status, 401);
+  assert.equal((await login('Ben', 'ben-new-pass')).status, 401);
+});
+
+test('too many failed logins from one address pauses logins for it', async () => {
+  const headers = { 'X-Forwarded-For': '203.0.113.9' };
+  for (let i = 0; i < 10; i++) assert.equal((await login('Anna', 'guess' + i, headers)).status, 401);
+  assert.equal((await login('Anna', 'first-pass-1', headers)).status, 429);
+  assert.equal((await login('Anna', 'first-pass-1', { 'X-Forwarded-For': '203.0.113.10' })).status, 200);
+});
+
+test('command-line tool creates and resets accounts', () => {
+  const run = (name, pw) => spawnSync(process.execPath, ['scripts/user.js', name], {
+    env: { ...process.env, DB_PATH }, input: pw + '\n', encoding: 'utf8',
+  });
+  const r1 = run('Cli', 'cli-pass-1');
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.match(r1.stdout, /Created user Cli/);
+  const r2 = run('cli', 'cli-pass-2');
+  assert.match(r2.stdout, /Password changed for Cli/);
+  assert.equal(run('Weak', 'short').status, 1);
+});
+
+test('refuses to open to the network without accounts', () => {
+  const r = spawnSync(process.execPath, ['server.js'], {
+    env: { ...process.env, PORT: '3997', HOST: '0.0.0.0', DB_PATH: path.join(dir, 'empty.db') },
+    encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /staff account/);
+});

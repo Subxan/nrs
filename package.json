@@ -1,0 +1,13 @@
+{
+  "name": "hotel-manager",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Basic hotel management: room map, reservations, check-in/out, money",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.js",
+    "user": "node scripts/user.js",
+    "test": "node --test"
+  }
+}

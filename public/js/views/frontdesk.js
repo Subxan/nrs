@@ -1,0 +1,96 @@
+import { get } from '../api.js';
+import { esc, money, fmtLong, fmtShort, fmtStamp, guestsText, nightsText, empty } from '../ui.js';
+import { checkIn, openCheckout, setHousekeeping, openReservationForm } from '../actions.js';
+
+export async function frontDesk(el, ctx) {
+  const d = await get('/frontdesk');
+  if (!ctx.isCurrent()) return;
+  const s = d.stats;
+  const occPct = s.rooms ? Math.round((s.occupied / s.rooms) * 100) : 0;
+
+  el.innerHTML = `
+    <div class="page">
+      <header class="page-head">
+        <div><h1>Resepşn</h1><p class="sub">${fmtLong(d.today)}</p></div>
+      </header>
+
+      <section class="stats">
+        <div class="stat"><span>Dolu</span><strong>${s.occupied} <small>/ ${s.rooms}</small></strong><em>${occPct}% · ${s.guests} qonaq</em></div>
+        <div class="stat good"><span>Boş və təmiz</span><strong>${s.available}</strong><em>satışa hazır</em></div>
+        <div class="stat"><span>Gələnlər</span><strong>${d.arrivals.length}</strong><em>giriş gözləyir</em></div>
+        <div class="stat"><span>Gedənlər</span><strong>${d.departures.length}</strong><em>çıxış gözləyir</em></div>
+        <div class="stat ${s.dirty ? 'warn' : ''}"><span>Çirkli otaqlar</span><strong>${s.dirty}</strong><em>${s.out_of_order} xidmətdən kənar</em></div>
+        <div class="stat"><span>Bu günkü kassa</span><strong class="money">${money(s.cash_today)}</strong><em>mədaxil − məxaric</em></div>
+      </section>
+
+      <div class="cols-2">
+        <section class="card">
+          <header class="card-head"><h2>Gələnlər</h2><span class="count">${d.arrivals.length}</span></header>
+          ${d.arrivals.length ? `<ul class="list">${d.arrivals.map((r) => `
+            <li>
+              <a class="room-chip st-arriving" href="#/reservations/${r.id}">${esc(r.room_number)}</a>
+              <div class="grow">
+                <a href="#/reservations/${r.id}" class="name">${esc(r.guest_name)}</a>
+                <div class="meta">${guestsText(r)} nəf. · ${nightsText(r.nights)} · çıxış ${fmtShort(r.check_out)}
+                  ${r.check_in < d.today ? `<span class="badge st-no_show">gecikir — giriş ${fmtShort(r.check_in)} idi</span>` : ''}</div>
+              </div>
+              <button class="btn small primary" data-checkin="${r.id}">Giriş et</button>
+            </li>`).join('')}</ul>` : empty('Bu gün üçün gələn qalmayıb')}
+        </section>
+
+        <section class="card">
+          <header class="card-head"><h2>Gedənlər</h2><span class="count">${d.departures.length}</span></header>
+          ${d.departures.length ? `<ul class="list">${d.departures.map((r) => `
+            <li>
+              <a class="room-chip st-occupied" href="#/reservations/${r.id}">${esc(r.room_number)}</a>
+              <div class="grow">
+                <a href="#/reservations/${r.id}" class="name">${esc(r.guest_name)}</a>
+                <div class="meta">${r.check_out < d.today ? `<span class="badge st-no_show">gecikir — çıxış ${fmtShort(r.check_out)} idi</span>` : 'bu gün gedir'}
+                  · ${r.due > 0 ? `<span class="neg">borc ${money(r.due)}</span>` : 'ödənilib'}</div>
+              </div>
+              <button class="btn small" data-checkout="${r.id}">Çıxış et</button>
+            </li>`).join('')}</ul>` : empty('Bu gün üçün gedən qalmayıb')}
+        </section>
+      </div>
+
+      <section class="card">
+        <header class="card-head"><h2>Oteldə olanlar</h2><span class="count">${d.inhouse.length}</span>
+          <span class="spacer"></span><button class="btn small" data-walkin>+ Rezervsiz qonaq</button></header>
+        ${d.inhouse.length ? `
+        <div class="table-wrap"><table class="table">
+          <thead><tr><th>#</th><th>Ad Soyad</th><th class="num">Nəf.</th><th>Telefon</th><th>Giriş</th><th>Çıxış</th><th>Otaq</th><th class="num">Balans</th><th></th></tr></thead>
+          <tbody>${d.inhouse.map((r, i) => `
+            <tr data-href="#/reservations/${r.id}">
+              <td class="muted">${i + 1}</td>
+              <td><strong>${esc(r.guest_name)}</strong></td>
+              <td class="num">${guestsText(r)}</td>
+              <td>${esc(r.phone) || '<span class="muted">—</span>'}</td>
+              <td>${fmtStamp(r.checked_in_at)}</td>
+              <td>${fmtShort(r.check_out)}</td>
+              <td><span class="room-chip small st-occupied">${esc(r.room_number)}</span></td>
+              <td class="num ${r.due > 0 ? 'neg' : ''}">${money(r.due)}</td>
+              <td class="actions"><button class="btn small" data-checkout="${r.id}">Çıxış et</button></td>
+            </tr>`).join('')}</tbody>
+        </table></div>` : empty('Oteldə qonaq yoxdur')}
+      </section>
+
+      ${d.dirty_rooms.length ? `
+      <section class="card">
+        <header class="card-head"><h2>Təmizlik</h2><span class="count">${d.dirty_rooms.length} təmizlənməli</span></header>
+        <div class="chips">${d.dirty_rooms.map((r) => `
+          <button class="hk-chip" data-clean="${r.id}" title="Otaq ${esc(r.number)} — təmiz kimi qeyd et">
+            <span>${esc(r.number)}</span><em>Təmizləndi ✓</em></button>`).join('')}</div>
+      </section>` : ''}
+    </div>`;
+
+  const all = [...d.arrivals, ...d.departures, ...d.inhouse];
+  const find = (id) => all.find((r) => r.id === Number(id));
+  el.querySelectorAll('[data-checkin]').forEach((b) => b.addEventListener('click', () => checkIn(find(b.dataset.checkin))));
+  el.querySelectorAll('[data-checkout]').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openCheckout(find(b.dataset.checkout));
+  }));
+  el.querySelectorAll('[data-clean]').forEach((b) => b.addEventListener('click', () => setHousekeeping(b.dataset.clean, 'clean')));
+  el.querySelector('[data-walkin]').addEventListener('click', () => openReservationForm());
+  el.querySelectorAll('tr[data-href]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.href; }));
+}
