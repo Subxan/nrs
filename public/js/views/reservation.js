@@ -1,6 +1,6 @@
 import { get } from '../api.js';
 import {
-  esc, money, fmtDate, fmtStamp, nightsText, statusBadge, empty, settings, today, TX_LABEL, METHODS,
+  esc, money, fmtDate, fmtStamp, nightsText, statusBadge, empty, settings, today, TX_LABEL, METHODS, can,
 } from '../ui.js';
 import {
   openReservationForm, checkIn, openCheckout, cancelReservation, openFolioEntry, voidTransaction,
@@ -13,17 +13,20 @@ export async function reservationDetail(el, ctx) {
   const live = r.transactions.filter((x) => !x.voided);
   const voided = r.transactions.filter((x) => x.voided);
 
+  const desk = can('checkinout');
+  const edit = can('reservations.edit');
+  const folio = can('folio');
   const actions = {
     booked: `
-      ${r.check_in <= t ? '<button class="btn primary" data-a="checkin">Giriş et</button>' : ''}
-      <button class="btn" data-a="edit">Düzəliş et</button>
-      <button class="btn" data-a="payment">Beh qəbul et</button>
-      <button class="btn ghost danger-text" data-a="noshow">Gəlmədi</button>
-      <button class="btn ghost danger-text" data-a="cancel">Ləğv et</button>`,
+      ${desk && r.check_in <= t ? '<button class="btn primary" data-a="checkin">Giriş et</button>' : ''}
+      ${edit ? '<button class="btn" data-a="edit">Düzəliş et</button>' : ''}
+      ${folio ? '<button class="btn" data-a="payment">Beh qəbul et</button>' : ''}
+      ${edit ? `<button class="btn ghost danger-text" data-a="noshow">Gəlmədi</button>
+      <button class="btn ghost danger-text" data-a="cancel">Ləğv et</button>` : ''}`,
     checked_in: `
-      <button class="btn primary" data-a="checkout">Çıxış et</button>
-      <button class="btn" data-a="edit">Düzəliş / uzat / köçür</button>`,
-  }[r.status] || '<button class="btn" data-a="edit">Qonaq məlumatlarını dəyiş</button>';
+      ${desk ? '<button class="btn primary" data-a="checkout">Çıxış et</button>' : ''}
+      ${edit ? '<button class="btn" data-a="edit">Düzəliş / uzat / köçür</button>' : ''}`,
+  }[r.status] ?? (edit ? '<button class="btn" data-a="edit">Qonaq məlumatlarını dəyiş</button>' : '');
 
   const sign = (x) => (x.type === 'payment' ? '−' : '');
   const row = (x) => `
@@ -32,7 +35,7 @@ export async function reservationDetail(el, ctx) {
       <td>${esc(x.description || x.category)}${x.description && x.category && !x.is_room_charge ? ` <span class="muted">· ${esc(x.category)}</span>` : ''}</td>
       <td><span class="tx tx-${x.type}">${TX_LABEL[x.type]}</span>${x.method ? ` <span class="muted">${METHODS[x.method] || x.method}</span>` : ''}</td>
       <td class="num">${sign(x)}${money(x.amount)}</td>
-      <td class="actions noprint">${!x.voided && !x.is_room_charge ? `<button class="icon-btn" title="Ləğv et" data-void="${x.id}">×</button>` : ''}</td>
+      <td class="actions noprint">${folio && !x.voided && !x.is_room_charge ? `<button class="icon-btn" title="Ləğv et" data-void="${x.id}">×</button>` : ''}</td>
     </tr>`;
 
   el.innerHTML = `
@@ -82,9 +85,9 @@ export async function reservationDetail(el, ctx) {
       <section class="card folio">
         <header class="card-head"><h2>Hesab</h2><span class="spacer"></span>
           <div class="btn-row noprint">
-            <button class="btn small" data-a="charge">+ Hesablama</button>
+            ${folio ? `<button class="btn small" data-a="charge">+ Hesablama</button>
             <button class="btn small" data-a="payment">+ Ödəniş</button>
-            ${r.due < 0 || r.paid > 0 ? '<button class="btn small" data-a="refund">Geri qaytar</button>' : ''}
+            ${r.due < 0 || r.paid > 0 ? '<button class="btn small" data-a="refund">Geri qaytar</button>' : ''}` : ''}
             <button class="btn small ghost" data-a="print">Çap et</button>
           </div>
         </header>

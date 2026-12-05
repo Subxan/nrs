@@ -6,14 +6,20 @@ import {
 import {
   authEnabled, checkLogin, createSession, currentUser, destroySession, sessionCookie,
   clientKey, assertNotLocked, recordFailure, clearFailures,
-  listUsers, createUser, setPassword, deleteUser,
+  listUsers, createUser, setPassword, deleteUser, setUserGroup, changeOwnPassword,
+  listGroups, createGroup, updateGroup, deleteGroup, can,
 } from './auth.js';
 
 // ---------------------------------------------------------------- router
-// Patterns like '/api/rooms/:id' are matched segment by segment.
+// Patterns like '/api/rooms/:id' are matched segment by segment. Each route names the permission it needs:
+// one from PERMISSIONS in auth.js, 'any' (every signed-in person) or 'admin'.
 const routes = [];
-function route(method, pattern, handler) {
-  routes.push({ method, parts: pattern.split('/'), handler });
+function route(method, pattern, perm, handler) {
+  routes.push({ method, parts: pattern.split('/'), perm, handler });
+}
+const forbidden = () => new HttpError(403, 'Bu əməliyyat üçün icazəniz yoxdur', 'forbidden');
+function requirePerm(user, perm) {
+  if (!can(user, perm)) throw forbidden();
 }
 function matchRoute(parts, pathParts) {
   if (parts.length !== pathParts.length) return null;
@@ -43,6 +49,7 @@ export async function handleApi(req, res, url) {
       if (params) { found = { r, params }; break; }
     }
     if (!found) throw new HttpError(404, 'Tapılmadı');
+    requirePerm(user, found.r.perm);
     const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : {};
     const query = Object.fromEntries(url.searchParams);
     const result = await found.r.handler({ params: found.params, query, body, user });
@@ -73,6 +80,20 @@ async function handleAuth(req, res, url, send) {
     clearFailures(key);
     res.setHeader('Set-Cookie', sessionCookie(req, createSession(user.id)));
     return send(200, { ok: true, user });
+  }
+  if (route === 'POST /api/auth/password') {
+    const user = currentUser(req);
+    if (!user) throw new HttpError(401, 'Daxil olmaq lazımdır', 'unauthorized');
+    const key = clientKey(req);
+    assertNotLocked(key);
+    const { current, password } = await readJson(req);
+    try { changeOwnPassword(user, current, password); } catch (e) {
+      if (e.code === 'bad_password') recordFailure(key);
+      throw e;
+    }
+    // Every session ended with the change; keep this one signed in.
+    res.setHeader('Set-Cookie', sessionCookie(req, createSession(user.id)));
+    return send(200, { ok: true });
   }
   if (route === 'POST /api/auth/logout') {
     destroySession(req);
@@ -105,9 +126,9 @@ const HOUSEKEEPING = ['clean', 'dirty', 'out_of_order'];
 const money = (v, name) => int(v, name, { min: 0 });
 
 // ---------------------------------------------------------------- settings
-route('GET', '/api/settings', () => getSettings());
+route('GET', '/api/settings', 'any', () => getSettings());
 
-route('PUT', '/api/settings', ({ body }) => {
+route('PUT', '/api/settings', 'settings', ({ body }) => {
   if (body.hotel_name !== undefined) {
     const name = str(body.hotel_name, 100);
     if (!name) throw new HttpError(400, 'Otelin adı tələb olunur');
@@ -121,11 +142,19 @@ route('PUT', '/api/settings', ({ body }) => {
   return getSettings();
 });
 
-// ---------------------------------------------------------------- staff accounts
-route('GET', '/api/users', () => listUsers());
-route('POST', '/api/users', ({ body }) => createUser(body.username, body.password));
-route('PUT', '/api/users/:id/password', ({ params, body }) => setPassword(int(params.id, 'id'), body.password));
-route('DELETE', '/api/users/:id', ({ params, user }) => deleteUser(int(params.id, 'id'), user?.id));
+// ---------------------------------------------------------------- staff accounts and groups (administrators only)
+route('GET', '/api/users', 'admin', () => listUsers());
+route('POST', '/api/users', 'admin', ({ body }) =>
+  createUser(body.username, body.password, body.group_id ? int(body.group_id, 'Qrup', { min: 1 }) : null));
+route('PUT', '/api/users/:id/password', 'admin', ({ params, body }) => setPassword(int(params.id, 'id'), body.password));
+route('PUT', '/api/users/:id/group', 'admin', ({ params, body, user }) =>
+  setUserGroup(int(params.id, 'id'), int(body.group_id, 'Qrup', { min: 1 }), user?.id));
+route('DELETE', '/api/users/:id', 'admin', ({ params, user }) => deleteUser(int(params.id, 'id'), user?.id));
+
+route('GET', '/api/groups', 'admin', () => listGroups());
+route('POST', '/api/groups', 'admin', ({ body }) => createGroup(body));
+route('PUT', '/api/groups/:id', 'admin', ({ params, body }) => updateGroup(int(params.id, 'id'), body));
+route('DELETE', '/api/groups/:id', 'admin', ({ params }) => deleteGroup(int(params.id, 'id')));
 
 // ---------------------------------------------------------------- rooms
 const allRooms = () =>
@@ -161,9 +190,9 @@ function uniqueRoom(fn) {
   }
 }
 
-route('GET', '/api/rooms', () => allRooms());
+route('GET', '/api/rooms', 'any', () => allRooms());
 
-route('POST', '/api/rooms', ({ body }) => {
+route('POST', '/api/rooms', 'rooms', ({ body }) => {
   const r = roomInput(body);
   const { lastInsertRowid } = uniqueRoom(() =>
     db.prepare(`INSERT INTO rooms(number, floor, type, capacity, rate, notes, map_row, map_col, map_span)
@@ -172,7 +201,7 @@ route('POST', '/api/rooms', ({ body }) => {
   return roomById(lastInsertRowid);
 });
 
-route('PUT', '/api/rooms/:id', ({ params, body }) => {
+route('PUT', '/api/rooms/:id', 'rooms', ({ params, body }) => {
   const id = int(params.id, 'id');
   roomById(id);
   const r = roomInput(body);
@@ -183,7 +212,7 @@ route('PUT', '/api/rooms/:id', ({ params, body }) => {
   return roomById(id);
 });
 
-route('DELETE', '/api/rooms/:id', ({ params }) => {
+route('DELETE', '/api/rooms/:id', 'rooms', ({ params }) => {
   const id = int(params.id, 'id');
   roomById(id);
   const n = db.prepare('SELECT COUNT(*) AS n FROM reservations WHERE room_id = ?').get(id).n;
@@ -191,7 +220,7 @@ route('DELETE', '/api/rooms/:id', ({ params }) => {
   db.prepare('DELETE FROM rooms WHERE id = ?').run(id);
 });
 
-route('POST', '/api/rooms/:id/housekeeping', ({ params, body }) => {
+route('POST', '/api/rooms/:id/housekeeping', 'housekeeping', ({ params, body }) => {
   const id = int(params.id, 'id');
   roomById(id);
   db.prepare('UPDATE rooms SET housekeeping = ? WHERE id = ?').run(oneOf(body.status, HOUSEKEEPING, 'Status'), id);
@@ -307,7 +336,7 @@ function insertTx({ reservation_id = null, type, category = '', description = ''
     .run(reservation_id, type, category, description, amount, method, d || today()).lastInsertRowid;
 }
 
-route('GET', '/api/reservations', ({ query }) => {
+route('GET', '/api/reservations', 'reservations.view', ({ query }) => {
   const where = [];
   const params = [];
   if (query.status) {
@@ -328,13 +357,13 @@ route('GET', '/api/reservations', ({ query }) => {
   return listReservations(where.join(' AND ') || '1=1', params, order, 500);
 });
 
-route('GET', '/api/reservations/:id', ({ params }) => {
+route('GET', '/api/reservations/:id', 'reservations.view', ({ params }) => {
   const r = getReservation(int(params.id, 'id'));
   r.transactions = db.prepare('SELECT * FROM transactions WHERE reservation_id = ? ORDER BY date, id').all(r.id);
   return r;
 });
 
-route('POST', '/api/reservations', ({ body }) => tx(() => {
+route('POST', '/api/reservations', 'reservations.edit', ({ body, user }) => tx(() => {
   const d = resInput(body);
   const room = roomById(d.room_id);
   if (d.rate === null) d.rate = room.rate;
@@ -345,13 +374,14 @@ route('POST', '/api/reservations', ({ body }) => tx(() => {
     .run(d.room_id, d.guest_name, d.phone, d.email, d.id_document, d.adults, d.children, d.check_in, d.check_out, d.rate, d.notes);
   const deposit = body.deposit ? money(body.deposit, 'Beh') : 0;
   if (deposit > 0) {
+    requirePerm(user, 'folio');
     insertTx({ reservation_id: id, type: 'payment', category: 'Beh', description: 'Beh',
       amount: deposit, method: oneOf(body.deposit_method || 'cash', METHODS, 'Ödəmə üsulu') });
   }
   return getReservation(id);
 }));
 
-route('PUT', '/api/reservations/:id', ({ params, body }) => tx(() => {
+route('PUT', '/api/reservations/:id', 'reservations.edit', ({ params, body }) => tx(() => {
   const id = int(params.id, 'id');
   const ex = rawReservation(id);
   const d = resInput({ ...ex, ...body });
@@ -379,7 +409,7 @@ route('PUT', '/api/reservations/:id', ({ params, body }) => tx(() => {
   return getReservation(id);
 }));
 
-route('POST', '/api/reservations/:id/checkin', ({ params, body }) => tx(() => {
+route('POST', '/api/reservations/:id/checkin', 'checkinout', ({ params, body }) => tx(() => {
   const id = int(params.id, 'id');
   const r = rawReservation(id);
   if (r.status !== 'booked') throw new HttpError(400, 'Yalnız bron edilmiş rezervasiya üçün giriş etmək olar.');
@@ -406,7 +436,7 @@ function checkoutDate(r) {
   return t <= r.check_in ? addDays(r.check_in, 1) : t;
 }
 
-route('GET', '/api/reservations/:id/checkout', ({ params }) => {
+route('GET', '/api/reservations/:id/checkout', 'checkinout', ({ params }) => {
   const r = getReservation(int(params.id, 'id'));
   if (r.status !== 'checked_in') throw new HttpError(400, 'Qonaq giriş etməyib.');
   const co = checkoutDate(r);
@@ -419,7 +449,7 @@ route('GET', '/api/reservations/:id/checkout', ({ params }) => {
     extras: r.charges - posted, charges, paid: r.paid, balance: charges - r.paid };
 });
 
-route('POST', '/api/reservations/:id/checkout', ({ params, body }) => tx(() => {
+route('POST', '/api/reservations/:id/checkout', 'checkinout', ({ params, body }) => tx(() => {
   const id = int(params.id, 'id');
   const r = rawReservation(id);
   if (r.status !== 'checked_in') throw new HttpError(400, 'Qonaq giriş etməyib.');
@@ -440,7 +470,7 @@ route('POST', '/api/reservations/:id/checkout', ({ params, body }) => tx(() => {
 }));
 
 for (const [action, status] of [['cancel', 'cancelled'], ['no-show', 'no_show']]) {
-  route('POST', `/api/reservations/:id/${action}`, ({ params }) => {
+  route('POST', `/api/reservations/:id/${action}`, 'reservations.edit', ({ params }) => {
     const id = int(params.id, 'id');
     const r = rawReservation(id);
     if (r.status !== 'booked') throw new HttpError(400, 'Bu əməliyyat yalnız hələ gəlməmiş (bron) rezervasiyalar üçündür.');
@@ -449,7 +479,7 @@ for (const [action, status] of [['cancel', 'cancelled'], ['no-show', 'no_show']]
   });
 }
 
-route('GET', '/api/availability', ({ query }) => {
+route('GET', '/api/availability', 'reservations.view', ({ query }) => {
   const ci = date(query.check_in, 'Giriş tarixi');
   const co = date(query.check_out, 'Çıxış tarixi');
   if (co <= ci) throw new HttpError(400, 'Çıxış tarixi girişdən sonra olmalıdır');
@@ -462,7 +492,13 @@ route('GET', '/api/availability', ({ query }) => {
 });
 
 // ---------------------------------------------------------------- room map & front desk
-route('GET', '/api/map', ({ query }) => {
+// Everyone sees which rooms are taken; guest names and phones only with 'reservations.view'.
+const anonymous = (r) => r && {
+  status: r.status, check_in: r.check_in, check_out: r.check_out, adults: r.adults, children: r.children,
+};
+
+route('GET', '/api/map', 'any', ({ query, user }) => {
+  const guests = can(user, 'reservations.view');
   const t = today();
   const d = query.date ? date(query.date, 'Tarix') : t;
   const res = db.prepare(`
@@ -482,12 +518,14 @@ route('GET', '/api/map', ({ query }) => {
       ? occupant.status === 'checked_in' && occupant.check_out <= d
       : d > t && mine.some((r) => r.status === 'booked' && r.check_out === d);
     const state = occupant ? 'occupied' : booking ? (booking.check_in === d ? 'arriving' : 'reserved') : 'available';
-    return { ...room, state, occupant, booking, departing };
+    return guests
+      ? { ...room, state, occupant, booking, departing }
+      : { ...room, state, occupant: anonymous(occupant), booking: anonymous(booking), departing };
   });
   return { date: d, today: t, rooms };
 });
 
-route('GET', '/api/frontdesk', () => {
+route('GET', '/api/frontdesk', 'reservations.view', ({ user }) => {
   const t = today();
   const rooms = allRooms();
   const inhouse = listReservations(`r.status = 'checked_in'`, [], 'CAST(rm.number AS INTEGER)');
@@ -508,13 +546,13 @@ route('GET', '/api/frontdesk', () => {
       dirty: rooms.filter((r) => r.housekeeping === 'dirty').length,
       out_of_order: rooms.filter((r) => r.housekeeping === 'out_of_order').length,
       guests: inhouse.reduce((s, r) => s + r.adults + r.children, 0),
-      cash_today: cash,
+      cash_today: can(user, 'finance') ? cash : null,
     },
   };
 });
 
 // ---------------------------------------------------------------- money
-route('GET', '/api/transactions', ({ query }) => {
+route('GET', '/api/transactions', 'finance', ({ query }) => {
   const where = ['1=1'];
   const params = [];
   if (query.from) { where.push('t.date >= ?'); params.push(date(query.from, 'from')); }
@@ -530,8 +568,12 @@ route('GET', '/api/transactions', ({ query }) => {
     ORDER BY t.date DESC, t.id DESC LIMIT 2000`).all(...params);
 });
 
-route('POST', '/api/transactions', ({ body }) => {
+// Guest bills need 'folio'; the hotel's own income and expenses need 'finance'.
+const txPermission = (type) => (GUEST_TX.includes(type) ? 'folio' : 'finance');
+
+route('POST', '/api/transactions', 'any', ({ body, user }) => {
   const type = oneOf(body.type, TX_TYPES, 'Növ');
+  requirePerm(user, txPermission(type));
   const amount = money(body.amount, 'Məbləğ');
   if (amount <= 0) throw new HttpError(400, 'Məbləğ sıfırdan böyük olmalıdır');
   const d = body.date ? date(body.date, 'Tarix') : today();
@@ -546,15 +588,16 @@ route('POST', '/api/transactions', ({ body }) => {
   return db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
 });
 
-route('POST', '/api/transactions/:id/void', ({ params }) => {
+route('POST', '/api/transactions/:id/void', 'any', ({ params, user }) => {
   const id = int(params.id, 'id');
   const t = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
   if (!t) throw new HttpError(404, 'Əməliyyat tapılmadı');
+  requirePerm(user, txPermission(t.type));
   if (t.is_room_charge) throw new HttpError(400, 'Otaq haqqı rezervasiyaya bağlıdır — əvəzində qiyməti və ya tarixləri dəyişin.');
   db.prepare('UPDATE transactions SET voided = 1 WHERE id = ?').run(id);
 });
 
-route('GET', '/api/reports/summary', ({ query }) => {
+route('GET', '/api/reports/summary', 'finance', ({ query }) => {
   const from = date(query.from, 'Başlanğıc tarix');
   const to = date(query.to, 'Son tarix');
   if (to < from) throw new HttpError(400, 'Son tarix başlanğıc tarixdən əvvəl ola bilməz');

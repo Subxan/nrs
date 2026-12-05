@@ -17,11 +17,121 @@ CREATE TABLE IF NOT EXISTS user_sessions (
   expires_at INTEGER NOT NULL
 );
 DROP TABLE IF EXISTS sessions;
+CREATE TABLE IF NOT EXISTS user_groups (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  permissions TEXT NOT NULL DEFAULT '[]',
+  is_admin    INTEGER NOT NULL DEFAULT 0
+);
 `);
+
+// ---- groups and permissions
+// What each permission allows is enforced in api.js; the labels people see are in public/js/ui.js.
+export const PERMISSIONS = [
+  'reservations.view', // see guests: reception page, reservations, names on the room map
+  'reservations.edit', // create, change, cancel reservations
+  'checkinout',        // check guests in and out (including the payment at check-out)
+  'folio',             // charges, payments and refunds on a guest's bill
+  'housekeeping',      // mark rooms clean / dirty / out of order
+  'finance',           // money page: reports, other income, expenses
+  'rooms',             // add and change rooms and their prices
+  'settings',          // hotel name and currency
+];
+// Working with reservations is impossible without seeing them.
+const NEEDS_VIEW = ['reservations.edit', 'checkinout', 'folio'];
+
+const DEFAULT_GROUPS = [
+  ['Administrator', [], 1],
+  ['Menecer', PERMISSIONS.filter((p) => p !== 'settings'), 0],
+  ['Resepşn', ['reservations.view', 'reservations.edit', 'checkinout', 'folio', 'housekeeping'], 0],
+  ['Təmizlik xidməti', ['housekeeping'], 0],
+  ['Mühasib', ['reservations.view', 'finance'], 0],
+];
+
+if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'group_id')) {
+  db.exec('ALTER TABLE users ADD COLUMN group_id INTEGER REFERENCES user_groups(id)');
+}
+if (db.prepare('SELECT COUNT(*) AS n FROM user_groups').get().n === 0) {
+  const ins = db.prepare('INSERT INTO user_groups(name, permissions, is_admin) VALUES (?, ?, ?)');
+  for (const [name, perms, admin] of DEFAULT_GROUPS) ins.run(name, JSON.stringify(perms), admin);
+}
+const adminGroupId = () => db.prepare('SELECT id FROM user_groups WHERE is_admin = 1 ORDER BY id LIMIT 1').get().id;
+// Accounts made before groups existed (and any left without one) become administrators.
+db.prepare('UPDATE users SET group_id = ? WHERE group_id IS NULL OR group_id NOT IN (SELECT id FROM user_groups)')
+  .run(adminGroupId());
+
+function shapeGroup(g) {
+  const perms = JSON.parse(g.permissions || '[]');
+  return { id: g.id, name: g.name, is_admin: !!g.is_admin, permissions: g.is_admin ? [...PERMISSIONS] : perms, user_count: g.user_count };
+}
+
+export const listGroups = () =>
+  db.prepare(`SELECT g.*, (SELECT COUNT(*) FROM users u WHERE u.group_id = g.id) AS user_count
+              FROM user_groups g ORDER BY g.is_admin DESC, g.name`).all().map(shapeGroup);
+
+function groupById(id) {
+  const g = db.prepare('SELECT * FROM user_groups WHERE id = ?').get(id);
+  if (!g) throw new HttpError(404, 'Qrup tapılmadı');
+  return g;
+}
+
+function groupInput(b) {
+  const name = str(b.name, 50);
+  if (!name) throw new HttpError(400, 'Qrupun adı tələb olunur');
+  if (!Array.isArray(b.permissions)) throw new HttpError(400, 'İcazələr siyahı olmalıdır');
+  const perms = new Set(b.permissions.filter((p) => PERMISSIONS.includes(p)));
+  if (NEEDS_VIEW.some((p) => perms.has(p))) perms.add('reservations.view');
+  return { name, permissions: JSON.stringify(PERMISSIONS.filter((p) => perms.has(p))) };
+}
+
+function uniqueGroup(name, exceptId, fn) {
+  if (db.prepare('SELECT id, name FROM user_groups').all().some((g) => g.id !== exceptId && fold(g.name) === fold(name))) {
+    throw new HttpError(409, 'Bu adda qrup artıq var');
+  }
+  try { return fn(); } catch (e) {
+    if (String(e.message).includes('UNIQUE')) throw new HttpError(409, 'Bu adda qrup artıq var');
+    throw e;
+  }
+}
+
+export function createGroup(body) {
+  const g = groupInput(body);
+  const { lastInsertRowid } = uniqueGroup(g.name, 0, () =>
+    db.prepare('INSERT INTO user_groups(name, permissions) VALUES (?, ?)').run(g.name, g.permissions));
+  return listGroups().find((x) => x.id === Number(lastInsertRowid));
+}
+
+/** The administrator group keeps every permission; only its name can change. */
+export function updateGroup(id, body) {
+  const ex = groupById(id);
+  const g = groupInput({ permissions: [], ...body });
+  uniqueGroup(g.name, id, () => db.prepare('UPDATE user_groups SET name = ?, permissions = ? WHERE id = ?')
+    .run(g.name, ex.is_admin ? ex.permissions : g.permissions, id));
+  return listGroups().find((x) => x.id === id);
+}
+
+export function deleteGroup(id) {
+  const g = groupById(id);
+  if (g.is_admin) throw new HttpError(400, 'Administrator qrupunu silmək olmaz');
+  const n = db.prepare('SELECT COUNT(*) AS n FROM users WHERE group_id = ?').get(id).n;
+  if (n) throw new HttpError(409, `Bu qrupda ${n} istifadəçi var. Əvvəlcə onları başqa qrupa keçirin.`);
+  db.prepare('DELETE FROM user_groups WHERE id = ?').run(id);
+}
+
+/** No user means the app runs open on this computer (no accounts yet): everything is allowed. */
+export function can(user, perm) {
+  if (!user) return !authEnabled();
+  if (perm === 'any') return true;
+  if (perm === 'admin') return user.is_admin;
+  return user.is_admin || user.permissions.includes(perm);
+}
 
 const SESSION_DAYS = 30;
 const MIN_PASSWORD = 8;
 const tokenHash = (t) => crypto.createHash('sha256').update(t).digest('hex');
+// SQLite's NOCASE only folds A–Z; names like "Şəhla" / "ŞƏHLA" or group "Növbə" / "NÖVBƏ" are compared here.
+// I, İ, ı and i all count as the same letter, so "Ilkin", "İlkin" and "ilkin" are one name.
+const fold = (s) => String(s ?? '').toLocaleLowerCase('az').replace(/ı/g, 'i');
 
 export const userCount = () => db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
 export const authEnabled = () => userCount() > 0;
@@ -55,14 +165,22 @@ function validPassword(v) {
   return p;
 }
 
-export const listUsers = () => db.prepare('SELECT id, username, created_at FROM users ORDER BY username').all();
+const USER_SELECT = `SELECT u.id, u.username, u.created_at, u.group_id, g.name AS group_name, g.is_admin
+                     FROM users u JOIN user_groups g ON g.id = u.group_id`;
+const shapeUser = (u) => u && { ...u, is_admin: !!u.is_admin };
+export const listUsers = () => db.prepare(`${USER_SELECT} ORDER BY u.username`).all().map(shapeUser);
+const userById = (id) => shapeUser(db.prepare(`${USER_SELECT} WHERE u.id = ?`).get(id));
 
-export function createUser(username, password) {
+/** Without a group the account is an administrator (the command-line tool and the very first account). */
+export function createUser(username, password, groupId = null) {
   const name = validUsername(username);
   const hash = hashPassword(validPassword(password));
+  // The first account must be able to manage the others.
+  const group = userCount() === 0 || groupId == null ? adminGroupId() : groupById(groupId).id;
+  if (findUser(name)) throw new HttpError(409, `"${name}" adlı istifadəçi artıq var`);
   try {
-    const { lastInsertRowid } = db.prepare('INSERT INTO users(username, password_hash) VALUES (?, ?)').run(name, hash);
-    return db.prepare('SELECT id, username, created_at FROM users WHERE id = ?').get(lastInsertRowid);
+    const { lastInsertRowid } = db.prepare('INSERT INTO users(username, password_hash, group_id) VALUES (?, ?, ?)').run(name, hash, group);
+    return userById(lastInsertRowid);
   } catch (e) {
     if (String(e.message).includes('UNIQUE')) throw new HttpError(409, `"${name}" adlı istifadəçi artıq var`);
     throw e;
@@ -88,6 +206,22 @@ export function setPassword(userId, password) {
   db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
 }
 
+/** Nobody can change their own group, so there is always at least one administrator left. */
+export function setUserGroup(userId, groupId, currentUserId) {
+  if (userId === currentUserId) throw new HttpError(400, 'Öz qrupunuzu dəyişə bilməzsiniz');
+  const g = groupById(groupId);
+  const { changes } = db.prepare('UPDATE users SET group_id = ? WHERE id = ?').run(g.id, userId);
+  if (!changes) throw new HttpError(404, 'İstifadəçi tapılmadı');
+  return userById(userId);
+}
+
+/** People change their own password by giving the current one; other sessions are signed out. */
+export function changeOwnPassword(user, current, password) {
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id);
+  if (!row || !verifyPassword(current, row.password_hash)) throw new HttpError(400, 'Hazırkı şifrə yanlışdır', 'bad_password');
+  setPassword(user.id, password);
+}
+
 export function deleteUser(userId, currentUserId) {
   if (userId === currentUserId) throw new HttpError(400, 'Öz hesabınızı silə bilməzsiniz');
   if (userCount() <= 1) throw new HttpError(400, 'Son istifadəçini silmək olmaz');
@@ -97,8 +231,13 @@ export function deleteUser(userId, currentUserId) {
 }
 
 /** Returns the user, or null. Always runs one scrypt so timing doesn't reveal which usernames exist. */
+export function findUser(username) {
+  const name = fold(str(username, 40));
+  return db.prepare('SELECT * FROM users').all().find((u) => fold(u.username) === name) || null;
+}
+
 export function checkLogin(username, password) {
-  const user = db.prepare('SELECT * FROM users WHERE username = ?').get(str(username, 40));
+  const user = findUser(username);
   const ok = verifyPassword(password, user ? user.password_hash : DUMMY_HASH);
   return ok && user ? { id: user.id, username: user.username } : null;
 }
@@ -112,11 +251,16 @@ export function createSession(userId) {
   return token;
 }
 
+/** The signed-in person with their group's permissions (looked up on every request, so changes apply at once). */
 export function currentUser(req) {
   const token = readCookie(req, 'sid');
   if (!token) return null;
-  return db.prepare(`SELECT u.id, u.username FROM user_sessions s JOIN users u ON u.id = s.user_id
-                     WHERE s.token_hash = ? AND s.expires_at > ?`).get(tokenHash(token), Date.now()) || null;
+  const u = db.prepare(`SELECT u.id, u.username, g.id AS group_id, g.name AS group_name, g.is_admin, g.permissions
+                        FROM user_sessions s JOIN users u ON u.id = s.user_id JOIN user_groups g ON g.id = u.group_id
+                        WHERE s.token_hash = ? AND s.expires_at > ?`).get(tokenHash(token), Date.now());
+  if (!u) return null;
+  const g = shapeGroup({ ...u, id: u.group_id, name: u.group_name });
+  return { id: u.id, username: u.username, group_id: g.id, group_name: g.name, is_admin: g.is_admin, permissions: g.permissions };
 }
 
 export function destroySession(req) {

@@ -22,15 +22,29 @@ Options (environment variables):
 | `HOST` | `127.0.0.1` | Set to `0.0.0.0` to open it to other computers/phones. Requires at least one staff account. |
 | `DB_PATH` | `data/hotel.db` | Where the database file lives |
 
-## Staff accounts
+## Staff accounts and permissions
 
 Once any account exists, everyone must log in with their own username and password (sessions last 30 days).
-Manage accounts in **Ayarlar → İstifadəçilər** (add, change password, remove), or from the command line —
-this also resets a forgotten password:
+Administrators manage accounts and groups in **İstifadəçilər**; everyone can change their own password with **Şifrəm**.
+From the command line (this also resets a forgotten password; new accounts made here are administrators):
 
 ```sh
 npm run user -- Subhan     # creates the account, or sets a new password if it exists
 ```
+
+Each account belongs to one group, and the group decides what that person may do. Built-in groups:
+
+| Group | Can |
+|---|---|
+| Administrator | everything, including accounts and groups (its permissions can't be reduced) |
+| Menecer | everything except hotel settings and accounts |
+| Resepşn | reservations, check-in/out, guest bills, housekeeping |
+| Təmizlik xidməti | mark rooms clean / dirty / out of order (sees the room map without guest names) |
+| Mühasib | read reservations, finance (reports, income, expenses) |
+
+Administrators can add groups and tick their permissions; changes apply immediately. Everyone sees the room map;
+guest names and phones only with "Rezervasiyalara baxmaq". The server checks every request, hiding buttons is only for convenience.
+Nobody can change their own group, so there is always an administrator left. Accounts that existed before groups were added became administrators.
 
 Passwords are stored only as scrypt hashes. Changing a password signs that person out everywhere.
 

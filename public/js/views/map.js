@@ -1,22 +1,22 @@
 import { get } from '../api.js';
 import {
   esc, money, today, addDays, nightsBetween, isDate, fmtDate, fmtShort, fmtDay, fmtStamp, guestsText,
-  openModal, HK, statusBadge,
+  openModal, HK, statusBadge, can,
 } from '../ui.js';
 import { checkIn, openCheckout, setHousekeeping, openReservationForm } from '../actions.js';
 
 const STATE_LABEL = { available: 'Boş', arriving: 'Gəlir', reserved: 'Bron', occupied: 'Dolu' };
 
 export async function roomMap(el, ctx) {
-  const mode = ctx.query.view === 'timeline' ? 'timeline' : 'floor';
+  const mode = ctx.query.view === 'timeline' && can('reservations.view') ? 'timeline' : 'floor';
   el.innerHTML = `
     <div class="page">
       <header class="page-head">
         <div><h1>Otaq xəritəsi</h1></div>
-        <div class="seg" role="tablist">
+        ${can('reservations.view') ? `<div class="seg" role="tablist">
           <a href="#/map" class="${mode === 'floor' ? 'on' : ''}">Mərtəbə planı</a>
           <a href="#/map?view=timeline" class="${mode === 'timeline' ? 'on' : ''}">Təqvim</a>
-        </div>
+        </div>` : ''}
       </header>
       <div data-body><div class="loading">Yüklənir…</div></div>
     </div>`;
@@ -107,7 +107,7 @@ function tile(r, isToday, style = '') {
     <button class="tile st-${ooo && !r.occupant ? 'ooo' : r.state}" data-room="${r.id}" style="${style}">
       <div class="tile-top"><span class="num">${esc(r.number)}</span><span class="flags">${flags}</span></div>
       ${who
-        ? `<div class="tile-guest">${esc(who.guest_name)}</div>
+        ? `<div class="tile-guest">${who.guest_name ? esc(who.guest_name) : STATE_LABEL[r.state]}</div>
            <div class="tile-meta">${guestsText(who)} nəf. · çıxış ${fmtShort(who.check_out)}</div>`
         : `<div class="tile-guest muted-on">${ooo ? 'Xidmətdən kənar' : STATE_LABEL[r.state]}</div>
            <div class="tile-meta">${r.type !== 'Standart' ? `${esc(r.type)} · ` : ''}${money(r.rate)}</div>`}
@@ -116,18 +116,26 @@ function tile(r, isToday, style = '') {
 
 async function roomPanel(r, date, todayStr) {
   // Upcoming bookings for this room help the receptionist see when it's free.
-  const upcoming = (await get(`/reservations?status=booked,checked_in&from=${todayStr}`))
-    .filter((x) => x.room_id === r.id).slice(0, 5);
+  const guests = can('reservations.view');
+  const desk = can('checkinout');
+  const upcoming = guests
+    ? (await get(`/reservations?status=booked,checked_in&from=${todayStr}`)).filter((x) => x.room_id === r.id).slice(0, 5)
+    : [];
   const isToday = date === todayStr;
-  const stay = (x, label) => x ? `
+  // Without permission to see guests, the map only says when the room is taken.
+  const stay = (x, label) => x && !guests ? `
+    <div class="panel-stay">
+      <div class="panel-stay-head"><span class="label">${label}</span>${statusBadge(x.status)}</div>
+      <div class="meta">${fmtDate(x.check_in)} → ${fmtDate(x.check_out)} · ${guestsText(x)} nəf.</div>
+    </div>` : x ? `
     <div class="panel-stay">
       <div class="panel-stay-head"><span class="label">${label}</span>${statusBadge(x.status)}</div>
       <a class="name" href="#/reservations/${x.id}" data-close>${esc(x.guest_name)}</a>
       <div class="meta">${fmtDate(x.check_in)} → ${fmtDate(x.check_out)} · ${guestsText(x)} nəf.
         ${x.phone ? ` · ${esc(x.phone)}` : ''}${x.checked_in_at ? ` · gəldi ${fmtStamp(x.checked_in_at)}` : ''}</div>
       <div class="row-actions">
-        ${isToday && x.status === 'booked' && x.check_in <= todayStr ? `<button class="btn small primary" data-ci="${x.id}">Giriş et</button>` : ''}
-        ${isToday && x.status === 'checked_in' ? `<button class="btn small" data-co="${x.id}">Çıxış et</button>` : ''}
+        ${desk && isToday && x.status === 'booked' && x.check_in <= todayStr ? `<button class="btn small primary" data-ci="${x.id}">Giriş et</button>` : ''}
+        ${desk && isToday && x.status === 'checked_in' ? `<button class="btn small" data-co="${x.id}">Çıxış et</button>` : ''}
         <a class="btn small ghost" href="#/reservations/${x.id}" data-close>Aç</a>
       </div>
     </div>` : '';
@@ -139,8 +147,9 @@ async function roomPanel(r, date, todayStr) {
         <p class="sub">${esc(r.type)} · mərtəbə ${r.floor} · maks. ${r.capacity} nəf. · gecəsi ${money(r.rate)}</p>
         ${r.notes ? `<p class="hint">${esc(r.notes)}</p>` : ''}
         <div class="field"><span>Təmizlik</span>
-          <div class="seg small">${Object.entries(HK).map(([k, l]) =>
-            `<button type="button" class="${r.housekeeping === k ? 'on' : ''}" data-hk="${k}">${l}</button>`).join('')}</div>
+          ${can('housekeeping') ? `<div class="seg small">${Object.entries(HK).map(([k, l]) =>
+            `<button type="button" class="${r.housekeeping === k ? 'on' : ''}" data-hk="${k}">${l}</button>`).join('')}</div>`
+            : `<div class="static">${HK[r.housekeeping]}</div>`}
         </div>
         ${stay(r.occupant, isToday ? 'Hazırda otaqda' : `${fmtShort(date)} gecəsi`)}
         ${stay(r.booking, r.booking?.check_in === date ? 'Gəlir' : 'Bron')}
@@ -149,13 +158,13 @@ async function roomPanel(r, date, todayStr) {
           <h4>Növbəti rezervasiyalar</h4>
           <ul class="mini-list">${upcoming.map((x) => `
             <li><a href="#/reservations/${x.id}" data-close>${fmtShort(x.check_in)} → ${fmtShort(x.check_out)}</a> ${esc(x.guest_name)}</li>`).join('')}</ul>` : ''}
-        <footer class="modal-foot">
+        ${can('reservations.edit') ? `<footer class="modal-foot">
           <button type="button" class="btn primary" data-new>+ Bu otağı bron et</button>
-        </footer>
+        </footer>` : ''}
       </div>`,
     onMount(el, close) {
       el.querySelectorAll('[data-hk]').forEach((b) => b.addEventListener('click', () => { close(); setHousekeeping(r.id, b.dataset.hk); }));
-      el.querySelector('[data-new]').addEventListener('click', () => {
+      el.querySelector('[data-new]')?.addEventListener('click', () => {
         close();
         openReservationForm({ room_id: r.id, check_in: date >= todayStr ? date : todayStr });
       });
@@ -182,6 +191,7 @@ async function timeline(el, ctx) {
   ]);
   if (!ctx.isCurrent()) return;
   const dates = Array.from({ length: days }, (_, i) => addDays(start, i));
+  const canBook = can('reservations.edit');
   const cols = `grid-template-columns: var(--tl-label) repeat(${days}, minmax(0, 1fr)); min-width: calc(var(--tl-label) + ${days} * var(--tl-day))`;
 
   const dayClass = (d) => {
@@ -203,7 +213,7 @@ async function timeline(el, ctx) {
       <div class="tl-row" style="${cols}">
         <div class="tl-label"><strong>${esc(room.number)}</strong><span>${esc(room.type)}</span>
           ${room.housekeeping !== 'clean' ? `<i class="hk-dot ${room.housekeeping}" title="${HK[room.housekeeping]}"></i>` : ''}</div>
-        ${dates.map((d, i) => `<button class="tl-cell ${dayClass(d)}" style="grid-column:${i + 2}" data-room="${room.id}" data-day="${d}" title="Otaq ${esc(room.number)} — ${fmtShort(d)} gecəsindən bron et" ${d < t ? 'disabled' : ''}></button>`).join('')}
+        ${dates.map((d, i) => `<button class="tl-cell ${dayClass(d)}" style="grid-column:${i + 2}" data-room="${room.id}" data-day="${d}" ${canBook ? `title="Otaq ${esc(room.number)} — ${fmtShort(d)} gecəsindən bron et"` : ''} ${d < t || !canBook ? 'disabled' : ''}></button>`).join('')}
         ${bars}
       </div>`;
   };
@@ -225,7 +235,7 @@ async function timeline(el, ctx) {
         <span><i class="sw st-past"></i>Çıxış edib</span>
       </div>
     </div>
-    <p class="hint">Boş xanaya klikləyin — həmin otaq həmin gecədən bron ediləcək.</p>
+    ${canBook ? '<p class="hint">Boş xanaya klikləyin — həmin otaq həmin gecədən bron ediləcək.</p>' : ''}
     <div class="timeline card">
       <div class="tl-row tl-head" style="${cols}">
         <div class="tl-label"></div>

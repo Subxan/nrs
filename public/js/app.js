@@ -1,5 +1,5 @@
 import { get, post } from './api.js';
-import { settings, esc, toast, handleForm } from './ui.js';
+import { settings, session, can, esc, toast, handleForm, openModal } from './ui.js';
 import { openReservationForm } from './actions.js';
 import { initTheme } from './theme.js';
 import { frontDesk } from './views/frontdesk.js';
@@ -8,15 +8,26 @@ import { reservationList } from './views/reservations.js';
 import { reservationDetail } from './views/reservation.js';
 import { moneyPage } from './views/money.js';
 import { settingsPage } from './views/settings.js';
+import { usersPage } from './views/users.js';
+import { housekeepingPage } from './views/housekeeping.js';
 
+// [path, page, menu item, permission needed ('any', one permission, or several joined with |)]
 const routes = [
-  [/^\/$/, frontDesk, '/'],
-  [/^\/map$/, roomMap, '/map'],
-  [/^\/reservations$/, reservationList, '/reservations'],
-  [/^\/reservations\/(\d+)$/, reservationDetail, '/reservations'],
-  [/^\/money$/, moneyPage, '/money'],
-  [/^\/settings$/, settingsPage, '/settings'],
+  [/^\/$/, frontDesk, '/', 'reservations.view'],
+  [/^\/map$/, roomMap, '/map', 'any'],
+  [/^\/housekeeping$/, housekeepingPage, '/housekeeping', 'housekeeping'],
+  [/^\/reservations$/, reservationList, '/reservations', 'reservations.view'],
+  [/^\/reservations\/(\d+)$/, reservationDetail, '/reservations', 'reservations.view'],
+  [/^\/money$/, moneyPage, '/money', 'finance'],
+  [/^\/users$/, usersPage, '/users', 'admin'],
+  [/^\/settings$/, settingsPage, '/settings', 'settings|rooms'],
 ];
+const allowed = (perm) => perm === 'any' || perm.split('|').some(can);
+
+// Shows only the menu items and buttons this person may use.
+function applyPermissions() {
+  document.querySelectorAll('[data-perm]').forEach((e) => { e.hidden = !allowed(e.dataset.perm); });
+}
 
 const view = document.getElementById('view');
 let renderId = 0;
@@ -26,7 +37,13 @@ async function render() {
   const [path, qs = ''] = (location.hash.slice(1) || '/').split('?');
   const match = routes.find(([re]) => re.test(path));
   if (!match) { location.hash = '#/'; return; }
-  const [re, page, nav] = match;
+  const [re, page, nav, perm] = match;
+  if (!allowed(perm)) {
+    // e.g. housekeeping staff opening the reception page: go to the page they work on.
+    const home = [['reservations.view', '#/'], ['housekeeping', '#/housekeeping'], ['finance', '#/money']].find(([p]) => can(p));
+    location.replace(home ? home[1] : '#/map');
+    return;
+  }
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav));
   const ctx = {
     params: path.match(re).slice(1),
@@ -54,7 +71,6 @@ export async function loadSettings() {
 }
 
 // ---------------------------------------------------------------- login
-export const currentUser = { value: null };
 const loggedOut = () => document.body.classList.contains('logged-out');
 
 function showLogin(hotelName = settings.hotel_name) {
@@ -83,9 +99,12 @@ function showLogin(hotelName = settings.hotel_name) {
 
 async function start() {
   const me = await get('/auth/me');
-  document.getElementById('logout').hidden = !me.auth_enabled;
+  session.user = me.user;
+  session.authEnabled = me.auth_enabled;
+  document.getElementById('user-box').hidden = !me.user;
   document.getElementById('whoami').textContent = me.user ? me.user.username : '';
-  currentUser.value = me.user;
+  document.getElementById('whogroup').textContent = me.user ? me.user.group_name : '';
+  applyPermissions();
   if (me.auth_enabled && !me.logged_in) return showLogin(me.hotel_name);
   document.body.classList.remove('logged-out');
   await loadSettings().catch((e) => toast(e.message, 'error'));
@@ -97,10 +116,44 @@ window.addEventListener('data-changed', () => !loggedOut() && render());
 window.addEventListener('auth-required', () => !loggedOut() && showLogin());
 document.getElementById('new-res').addEventListener('click', () => openReservationForm());
 initTheme(document.getElementById('theme-switch'));
+document.getElementById('change-pass').addEventListener('click', changeOwnPassword);
 document.getElementById('logout').addEventListener('click', async () => {
   await post('/auth/logout').catch(() => {});
   showLogin();
 });
+
+// The server refused something: an administrator may have changed this person's group. Re-read it
+// (at most every few seconds) so the menu and buttons match again.
+let lastRecheck = 0;
+window.addEventListener('permission-denied', () => {
+  if (loggedOut() || Date.now() - lastRecheck < 5000) return;
+  lastRecheck = Date.now();
+  start().catch(() => {});
+});
+
+function changeOwnPassword() {
+  openModal({
+    title: 'Şifrəni dəyiş',
+    body: `
+      <form class="form">
+        <input type="text" name="username" value="${esc(session.user?.username)}" autocomplete="username" hidden>
+        <label class="field"><span>Hazırkı şifrə</span><input type="password" name="current" autocomplete="current-password" required></label>
+        <label class="field"><span>Yeni şifrə</span><input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
+        <label class="field"><span>Yeni şifrəni təkrarlayın</span><input type="password" name="password2" autocomplete="new-password" required></label>
+        <p class="hint">Ən azı 8 simvol. Digər cihazlardakı girişləriniz bağlanacaq.</p>
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Yadda saxla</button></footer>
+      </form>`,
+    onMount(el, close) {
+      handleForm(el.querySelector('form'), async (v) => {
+        if (v.password !== v.password2) throw new Error('Yeni şifrələr eyni deyil');
+        await post('/auth/password', { current: v.current, password: v.password });
+        close();
+        toast('Şifrəniz dəyişdirildi');
+      });
+    },
+  });
+}
 
 start().catch((e) => {
   view.innerHTML = `<div class="page"><div class="error-box">Serverə qoşulmaq alınmadı: ${esc(e.message)}</div></div>`;

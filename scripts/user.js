@@ -2,8 +2,7 @@
 //   npm run user -- <username>
 // The password is asked for (hidden). For scripts, it can be piped in on standard input instead.
 import readline from 'node:readline';
-import { db } from '../src/db.js';
-import { createUser, setPassword } from '../src/auth.js';
+import { createUser, setPassword, findUser } from '../src/auth.js';
 
 const username = process.argv[2];
 if (!username) {
@@ -29,7 +28,7 @@ if (process.stdin.isTTY && (await ask('Repeat password: ')) !== password) {
 }
 
 try {
-  const existing = db.prepare('SELECT id, username FROM users WHERE username = ?').get(username);
+  const existing = findUser(username);
   if (existing) {
     setPassword(existing.id, password);
     console.log(`Password changed for ${existing.username}.`);

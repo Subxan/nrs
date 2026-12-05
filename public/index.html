@@ -19,15 +19,20 @@
   <aside class="sidebar">
     <div class="brand"><span class="brand-mark">H</span><span id="hotel-name">Otel</span></div>
     <nav>
-      <a href="#/" data-nav="/">Resepşn</a>
-      <a href="#/map" data-nav="/map">Otaq xəritəsi</a>
-      <a href="#/reservations" data-nav="/reservations">Rezervasiyalar</a>
-      <a href="#/money" data-nav="/money">Maliyyə</a>
-      <a href="#/settings" data-nav="/settings">Ayarlar</a>
+      <a href="#/" data-nav="/" data-perm="reservations.view">Resepşn</a>
+      <a href="#/map" data-nav="/map" data-perm="any">Otaq xəritəsi</a>
+      <a href="#/housekeeping" data-nav="/housekeeping" data-perm="housekeeping">Təmizlik</a>
+      <a href="#/reservations" data-nav="/reservations" data-perm="reservations.view">Rezervasiyalar</a>
+      <a href="#/money" data-nav="/money" data-perm="finance">Maliyyə</a>
+      <a href="#/users" data-nav="/users" data-perm="admin">İstifadəçilər</a>
+      <a href="#/settings" data-nav="/settings" data-perm="settings|rooms">Ayarlar</a>
     </nav>
-    <button class="btn primary new-res" id="new-res">+ Yeni rezervasiya</button>
+    <button class="btn primary new-res" id="new-res" data-perm="reservations.edit">+ Yeni rezervasiya</button>
     <div class="theme-switch" id="theme-switch" role="group" aria-label="Rəng rejimi"></div>
-    <div class="user-box"><span id="whoami"></span><button class="logout" id="logout" hidden>Hesabdan çıx</button></div>
+    <div class="user-box" id="user-box" hidden>
+      <div class="who"><strong id="whoami"></strong><span id="whogroup"></span></div>
+      <div class="user-actions"><button class="logout" id="change-pass">Şifrəm</button><button class="logout" id="logout">Hesabdan çıx</button></div>
+    </div>
   </aside>
   <main id="view" class="content"></main>
   <div id="toasts" class="toasts" aria-live="polite"></div>

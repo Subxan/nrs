@@ -8,6 +8,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   if (!res.ok) {
     // Session expired or logged out elsewhere: show the login screen.
     if (res.status === 401 && data.code === 'unauthorized') window.dispatchEvent(new Event('auth-required'));
+    if (res.status === 403 && data.code === 'forbidden') window.dispatchEvent(new Event('permission-denied'));
     const err = new Error(data.error || `Sorğu alınmadı (${res.status})`);
     err.status = res.status;
     err.code = data.code;

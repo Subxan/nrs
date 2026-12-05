@@ -5,6 +5,26 @@ export function esc(s) {
 
 export const settings = { hotel_name: 'Otel', currency: 'AZN' };
 
+// ---------- who is signed in and what they may do (the server checks the same rules)
+export const session = { user: null, authEnabled: false };
+/** With no accounts yet the app is open on this computer, so everything is allowed. */
+export function can(perm) {
+  const u = session.user;
+  if (!u) return !session.authEnabled;
+  if (perm === 'admin') return u.is_admin;
+  return u.is_admin || u.permissions.includes(perm);
+}
+export const PERMISSIONS = {
+  'reservations.view': ['Rezervasiyalara baxmaq', 'Resepşn səhifəsi, rezervasiyalar, xəritədə qonaq adları'],
+  'reservations.edit': ['Rezervasiya etmək', 'yeni bron, düzəliş, ləğv, gəlmədi'],
+  checkinout: ['Giriş və çıxış', 'qonağı yerləşdirmək və yola salmaq, çıxışda ödəniş'],
+  folio: ['Qonaq hesabı', 'hesablama, ödəniş, beh və geri qaytarma'],
+  housekeeping: ['Təmizlik', 'otağı təmiz / çirkli / xidmətdən kənar qeyd etmək'],
+  finance: ['Maliyyə', 'hesabatlar, kassa, digər gəlir və xərclər'],
+  rooms: ['Otaqlar', 'otaq əlavə etmək, qiymətləri dəyişmək'],
+  settings: ['Otel ayarları', 'otelin adı və valyuta'],
+};
+
 // Azerbaijani formats are built by hand: many browsers ship without full "az" locale data
 // (they would show "2026 M12 1" or "AZN 50.00").
 const SYMBOLS = { AZN: '₼', USD: '$', EUR: '€', GBP: '£', RUB: '₽', TRY: '₺' };

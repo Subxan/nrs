@@ -1,18 +1,17 @@
 import { get, put, post, del } from '../api.js';
-import { esc, money, toCents, fromCents, settings, openModal, confirmDialog, handleForm, toast, HK } from '../ui.js';
+import { esc, money, toCents, fromCents, settings, can, openModal, confirmDialog, handleForm, toast, HK } from '../ui.js';
 import { changed } from '../actions.js';
-import { loadSettings, currentUser } from '../app.js';
+import { loadSettings } from '../app.js';
 
 export async function settingsPage(el, ctx) {
-  const [rooms, users] = await Promise.all([get('/rooms'), get('/users')]);
+  const rooms = await get('/rooms');
   if (!ctx.isCurrent()) return;
-  const me = currentUser.value;
   const types = [...new Set(rooms.map((r) => r.type))];
 
   el.innerHTML = `
     <div class="page">
       <header class="page-head"><div><h1>Ayarlar</h1></div></header>
-      <section class="card narrow">
+      ${can('settings') ? `<section class="card narrow">
         <header class="card-head"><h2>Otel</h2></header>
         <form class="form" data-hotel>
           <div class="grid-2">
@@ -22,25 +21,9 @@ export async function settingsPage(el, ctx) {
           <div class="form-error" hidden></div>
           <div class="btn-row"><button type="submit" class="btn primary">Yadda saxla</button></div>
         </form>
-      </section>
+      </section>` : ''}
 
-      <section class="card narrow">
-        <header class="card-head"><h2>İstifadəçilər</h2><span class="count">${users.length}</span><span class="spacer"></span>
-          <button class="btn small primary" data-add-user>+ İstifadəçi əlavə et</button></header>
-        ${users.length ? `<div class="table-wrap"><table class="table">
-          <thead><tr><th>İstifadəçi adı</th><th>Yaradılıb</th><th></th></tr></thead>
-          <tbody>${users.map((u) => `
-            <tr>
-              <td><strong>${esc(u.username)}</strong>${me && me.id === u.id ? ' <span class="muted">(siz)</span>' : ''}</td>
-              <td class="muted">${esc(u.created_at.slice(0, 10))}</td>
-              <td class="actions"><button class="btn small ghost" data-pass="${u.id}">Şifrəni dəyiş</button>${me && me.id === u.id ? ''
-                : `<button class="icon-btn" title="Sil" data-del-user="${u.id}">×</button>`}</td>
-            </tr>`).join('')}</tbody>
-        </table></div>`
-        : '<p class="hint">Hələ istifadəçi yoxdur, ona görə proqram şifrəsiz açılır. İlk istifadəçini əlavə edən kimi hamı daxil olmalı olacaq.</p>'}
-      </section>
-
-      <section class="card">
+      ${can('rooms') ? `<section class="card">
         <header class="card-head"><h2>Otaqlar</h2><span class="count">${rooms.length}</span><span class="spacer"></span>
           <button class="btn small" data-bulk>Növə görə qiymət təyin et</button>
           <button class="btn small primary" data-add>+ Otaq əlavə et</button></header>
@@ -55,23 +38,16 @@ export async function settingsPage(el, ctx) {
               <td class="actions"><button class="btn small ghost" data-edit="${r.id}">Düzəliş</button><button class="icon-btn" title="Sil" data-del="${r.id}">×</button></td>
             </tr>`).join('')}</tbody>
         </table></div>
-      </section>
+      </section>` : ''}
     </div>`;
 
-  handleForm(el.querySelector('[data-hotel]'), async (v) => {
+  if (can('settings')) handleForm(el.querySelector('[data-hotel]'), async (v) => {
     await put('/settings', v);
     await loadSettings();
     toast('Ayarlar saxlanıldı');
     changed();
   });
-  el.querySelector('[data-add-user]').addEventListener('click', () => userForm(null));
-  el.querySelectorAll('[data-pass]').forEach((b) => b.addEventListener('click', () =>
-    userForm(users.find((u) => u.id === Number(b.dataset.pass)))));
-  el.querySelectorAll('[data-del-user]').forEach((b) => b.addEventListener('click', async () => {
-    const u = users.find((x) => x.id === Number(b.dataset.delUser));
-    if (!(await confirmDialog(`${u.username} istifadəçisi silinsin? O, artıq daxil ola bilməyəcək.`, { title: 'İstifadəçini sil', ok: 'Sil', danger: true }))) return;
-    try { await del(`/users/${u.id}`); toast(`${u.username} silindi`); changed(); } catch (e) { toast(e.message, 'error'); }
-  }));
+  if (!can('rooms')) return;
   el.querySelector('[data-add]').addEventListener('click', () => roomForm(null, types));
   el.querySelector('[data-bulk]').addEventListener('click', () => bulkRate(rooms, types));
   el.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () =>
@@ -81,34 +57,6 @@ export async function settingsPage(el, ctx) {
     if (!(await confirmDialog(`Otaq ${r.number} silinsin?`, { title: 'Otağı sil', ok: 'Sil', danger: true }))) return;
     try { await del(`/rooms/${r.id}`); toast(`Otaq ${r.number} silindi`); changed(); } catch (e) { toast(e.message, 'error'); }
   }));
-}
-
-// New account (user = null) or a new password for an existing one.
-function userForm(user) {
-  openModal({
-    title: user ? `${user.username} — şifrəni dəyiş` : 'İstifadəçi əlavə et',
-    body: `
-      <form class="form">
-        ${user ? '' : '<label class="field"><span>İstifadəçi adı</span><input name="username" autocomplete="off" autocapitalize="off" required></label>'}
-        <label class="field"><span>${user ? 'Yeni şifrə' : 'Şifrə'}</span><input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
-        <label class="field"><span>Şifrəni təkrarlayın</span><input type="password" name="password2" autocomplete="new-password" required></label>
-        <p class="hint">Ən azı 8 simvol.${user ? ' Şifrə dəyişəndə bu istifadəçi bütün cihazlardan çıxarılır.' : ''}</p>
-        <div class="form-error" hidden></div>
-        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Yadda saxla</button></footer>
-      </form>`,
-    onMount(el, close) {
-      handleForm(el.querySelector('form'), async (v) => {
-        if (v.password !== v.password2) throw new Error('Şifrələr eyni deyil');
-        if (user) await put(`/users/${user.id}/password`, { password: v.password });
-        else await post('/users', { username: v.username, password: v.password });
-        close();
-        toast(user ? 'Şifrə dəyişdirildi' : `${v.username} əlavə edildi`);
-        // Changing your own password ends your session, and the first account turns the login on.
-        if ((user && currentUser.value?.id === user.id) || !currentUser.value) location.reload();
-        else changed();
-      });
-    },
-  });
 }
 
 function roomForm(room, types) {

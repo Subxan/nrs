@@ -1,5 +1,5 @@
 import { get } from '../api.js';
-import { esc, money, today, addDays, isDate, fmtDate, fmtShort, TX_LABEL, METHODS, empty } from '../ui.js';
+import { esc, money, today, addDays, isDate, fmtDate, fmtShort, TX_LABEL, METHODS, empty, can } from '../ui.js';
 import { openCashEntry, voidTransaction } from '../actions.js';
 
 function presets(t) {
@@ -109,7 +109,7 @@ export async function moneyPage(el, ctx) {
               <td>${x.reservation_id ? `<a href="#/reservations/${x.reservation_id}">${esc(x.guest_name)} · ${esc(x.room_number)}</a>` : '<span class="muted">—</span>'}</td>
               <td>${METHODS[x.method] || '<span class="muted">—</span>'}</td>
               <td class="num ${['refund', 'expense'].includes(x.type) ? 'neg' : ''}">${sign(x)}${money(x.amount)}</td>
-              <td class="actions">${x.is_room_charge ? '' : `<button class="icon-btn" title="Ləğv et" data-void="${x.id}">×</button>`}</td>
+              <td class="actions">${x.is_room_charge || !can(x.reservation_id ? 'folio' : 'finance') ? '' : `<button class="icon-btn" title="Ləğv et" data-void="${x.id}">×</button>`}</td>
             </tr>`).join('')}</tbody></table></div>` : empty('Bu dövrdə əməliyyat yoxdur')}
       </section>
     </div>`;

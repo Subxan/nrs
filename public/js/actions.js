@@ -3,7 +3,7 @@ import { get, post, put } from './api.js';
 import {
   esc, money, toCents, fromCents, today, addDays, nightsBetween, isDate, nightsText, fmtDate,
   openModal, confirmDialog, handleForm, toast, options,
-  METHODS, TX_LABEL, CHARGE_CATEGORIES, EXPENSE_CATEGORIES, INCOME_CATEGORIES, settings,
+  METHODS, TX_LABEL, CHARGE_CATEGORIES, EXPENSE_CATEGORIES, INCOME_CATEGORIES, settings, can,
 } from './ui.js';
 
 export const changed = () => window.dispatchEvent(new Event('data-changed'));
@@ -49,7 +49,7 @@ export function openReservationForm({ reservation = null, room_id = null, check_
         </fieldset>
         ${closed ? '<p class="hint">Bu rezervasiya bağlanıb — yalnız qonaq məlumatlarını və qeydləri dəyişmək olar.</p>' : ''}
         <div class="grid-2">
-          ${editing ? '' : `
+          ${editing || !can('folio') ? '' : `
             <label class="field"><span>Alınan beh (istəyə görə)</span>${moneyInput('deposit', '', 'placeholder="0,00"')}</label>
             <label class="field"><span>Beh ödəmə üsulu</span><select name="deposit_method">${options(METHODS, 'cash')}</select></label>`}
           <label class="field span-2"><span>Qeydlər</span><textarea name="notes" rows="2">${esc(r.notes)}</textarea></label>

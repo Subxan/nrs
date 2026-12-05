@@ -1,5 +1,5 @@
 import { get } from '../api.js';
-import { esc, money, fmtShort, guestsText, statusBadge, empty } from '../ui.js';
+import { esc, money, fmtShort, guestsText, statusBadge, empty, can } from '../ui.js';
 import { openReservationForm } from '../actions.js';
 
 const FILTERS = {
@@ -19,7 +19,7 @@ export async function reservationList(el, ctx) {
     <div class="page">
       <header class="page-head">
         <div><h1>Rezervasiyalar</h1></div>
-        <button class="btn primary" data-new>+ Yeni rezervasiya</button>
+        ${can('reservations.edit') ? '<button class="btn primary" data-new>+ Yeni rezervasiya</button>' : ''}
       </header>
       <div class="toolbar">
         <input type="search" class="search" placeholder="Ad, telefon, otaq və ya #id ilə axtar" value="${esc(q)}" data-q>
@@ -29,7 +29,7 @@ export async function reservationList(el, ctx) {
       <section class="card" data-results><div class="loading">Yüklənir…</div></section>
     </div>`;
 
-  el.querySelector('[data-new]').addEventListener('click', () => openReservationForm());
+  el.querySelector('[data-new]')?.addEventListener('click', () => openReservationForm());
   el.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => {
     el.querySelectorAll('[data-f]').forEach((x) => x.classList.toggle('on', x === b));
     ctx.setQuery({ f: b.dataset.f === 'active' ? '' : b.dataset.f });
