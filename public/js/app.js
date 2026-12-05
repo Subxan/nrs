@@ -8,7 +8,6 @@ import { reservationList } from './views/reservations.js';
 import { reservationDetail } from './views/reservation.js';
 import { moneyPage } from './views/money.js';
 import { settingsPage } from './views/settings.js';
-import { usersPage } from './views/staff.js';
 import { housekeepingPage } from './views/housekeeping.js';
 
 // [path, page, menu item, permission needed ('any', one permission, or several joined with |)]
@@ -19,8 +18,8 @@ const routes = [
   [/^\/reservations$/, reservationList, '/reservations', 'reservations.view'],
   [/^\/reservations\/(\d+)$/, reservationDetail, '/reservations', 'reservations.view'],
   [/^\/money$/, moneyPage, '/money', 'finance'],
-  [/^\/users$/, usersPage, '/users', 'admin'],
-  [/^\/settings$/, settingsPage, '/settings', 'settings|rooms'],
+  [/^\/users$/, () => location.replace('#/settings?tab=users'), '/settings', 'admin'], // old address
+  [/^\/settings$/, settingsPage, '/settings', 'settings|rooms|admin'],
 ];
 const allowed = (perm) => perm === 'any' || perm.split('|').some(can);
 

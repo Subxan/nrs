@@ -444,3 +444,4 @@ body.logged-out .sidebar { display: none; }
 .theme-switch button.on { background: rgba(255, 255, 255, .16); color: #fff; }
 @media (max-width: 820px) { .theme-switch { margin: 0; } }
 :root[data-theme="dark"] .login-card .brand-mark { background: var(--accent); }
+.settings-body { display: flex; flex-direction: column; gap: 18px; }

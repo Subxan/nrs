@@ -1,20 +1,19 @@
-// Staff accounts and the groups that decide what each person may do. Administrators only.
+// Staff accounts and the groups that decide what each person may do. Administrators only;
+// shown as the «İstifadəçilər» tab of Ayarlar.
 import { get, put, post, del } from '../api.js';
 import { esc, session, openModal, confirmDialog, handleForm, toast, options, PERMISSIONS } from '../ui.js';
 import { changed } from '../actions.js';
 
 const NEEDS_VIEW = ['reservations.edit', 'checkinout', 'folio'];
 
-export async function usersPage(el, ctx) {
+export async function staffSection(el, ctx) {
   const [users, groups] = await Promise.all([get('/users'), get('/groups')]);
   if (!ctx.isCurrent()) return;
   const me = session.user;
   const groupOptions = (selected) => options(Object.fromEntries(groups.map((g) => [String(g.id), g.name])), String(selected));
 
   el.innerHTML = `
-    <div class="page">
-      <header class="page-head"><div><h1>İstifadəçilər</h1><p class="sub">Hər kəs öz adı və şifrəsi ilə daxil olur; nə edə biləcəyini qrupu müəyyən edir.</p></div></header>
-
+      <p class="sub">Hər kəs öz adı və şifrəsi ilə daxil olur; nə edə biləcəyini qrupu müəyyən edir.</p>
       <section class="card">
         <header class="card-head"><h2>İstifadəçilər</h2><span class="count">${users.length}</span><span class="spacer"></span>
           <button class="btn small primary" data-add-user>+ İstifadəçi əlavə et</button></header>
@@ -55,8 +54,7 @@ export async function usersPage(el, ctx) {
             </div>
           </li>`).join('')}</ul>
         <p class="hint">Hər kəs otaq xəritəsini görür (qonaq adları yalnız «Rezervasiyalara baxmaq» icazəsi ilə). Dəyişikliklər dərhal qüvvəyə minir.</p>
-      </section>
-    </div>`;
+      </section>`;
 
   el.querySelector('[data-add-user]').addEventListener('click', () => userForm(null, groups, users.length === 0));
   el.querySelectorAll('[data-pass]').forEach((b) => b.addEventListener('click', () =>
