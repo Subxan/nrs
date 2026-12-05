@@ -29,25 +29,28 @@ const TYPES = {
   '.ico': 'image/x-icon',
 };
 
+const NO_STORE = { 'Cache-Control': 'no-store' };
+
 async function serveStatic(res, pathname) {
   let rel;
   try { rel = decodeURIComponent(pathname); } catch { rel = '/'; }
   if (rel === '/') rel = '/index.html';
   const file = path.join(PUBLIC, path.normalize(rel));
-  if (!file.startsWith(PUBLIC + path.sep)) return res.writeHead(403).end();
+  if (!file.startsWith(PUBLIC + path.sep)) return res.writeHead(403, NO_STORE).end();
   try {
     const data = await fs.readFile(file);
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     res.end(data);
   } catch {
-    res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
+    // Never let the hosting CDN keep a "not found": the file may exist after the next deploy.
+    res.writeHead(404, { 'Content-Type': 'text/plain', ...NO_STORE }).end('Not found');
   }
 }
 
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname.startsWith('/api/')) return handleApi(req, res, url);
-  if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end();
+  if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405, NO_STORE).end();
   serveStatic(res, url.pathname);
 }).listen(PORT, HOST, () => {
   console.log(`Hotel manager running at http://localhost:${PORT} (staff login ${authEnabled() ? 'on' : 'off — no accounts yet'})`);

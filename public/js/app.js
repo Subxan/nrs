@@ -8,7 +8,7 @@ import { reservationList } from './views/reservations.js';
 import { reservationDetail } from './views/reservation.js';
 import { moneyPage } from './views/money.js';
 import { settingsPage } from './views/settings.js';
-import { usersPage } from './views/users.js';
+import { usersPage } from './views/staff.js';
 import { housekeepingPage } from './views/housekeeping.js';
 
 // [path, page, menu item, permission needed ('any', one permission, or several joined with |)]

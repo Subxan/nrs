@@ -35,7 +35,8 @@ function matchRoute(parts, pathParts) {
 
 export async function handleApi(req, res, url) {
   const send = (status, data) => {
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    // Guest data must never be kept by a proxy or CDN.
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(data));
   };
   try {
