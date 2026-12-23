@@ -14,6 +14,9 @@ export async function api(path, { method = 'GET', body } = {}) {
     err.code = data.code;
     throw err;
   }
+  // The server cut a long list: say so once per page instead of silently showing part of it.
+  const cut = res.headers.get('X-Truncated');
+  if (cut) window.dispatchEvent(new CustomEvent('list-truncated', { detail: Number(cut) }));
   return data;
 }
 

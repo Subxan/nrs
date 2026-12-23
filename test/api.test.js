@@ -35,8 +35,9 @@ before(async () => {
   });
   await new Promise((resolve) => server.stdout.once('data', resolve));
 });
-after(() => {
-  server.kill();
+after(async () => {
+  // Wait until the server has exited: Windows keeps the database file locked while it runs.
+  if (server.exitCode === null) { server.kill(); await new Promise((r) => server.once('exit', r)); }
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

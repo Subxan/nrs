@@ -1,0 +1,248 @@
+// Guests: one row per person, linked from every 12-hour stay and reservation they had.
+// - A guest is recognised by their ID document (FİN / passport) or phone number, not by name: two people can
+//   share a name. Without either, a name matches only a guest who has no phone or document either.
+// - Signals reception sees when picking a returning guest: visit count, regular (DM), blacklist with reason,
+//   and a note ("siqaretsiz otaq").
+// - Reception only searches (a few letters at least, a handful of results). The full list, spending, history,
+//   blacklisting and export need the 'guests' permission (administrator, manager).
+// Who did what: reservations keep created_by, checked_in_by (+ the shift), checked_out_by, status_by;
+// 12-hour stays keep created_by (already) and ended_by.
+import { db, tx } from './db.js';
+import { HttpError, nowStamp, str, int } from './util.js';
+import { can } from './auth.js';
+import { filesOfGuest } from './files.js';
+
+/** Tables and columns, then (once) guests from what was recorded so far. Called by shifts.js after it has
+ * created the stays table. */
+export function initGuests() {
+db.exec(`
+CREATE TABLE IF NOT EXISTS guests (
+  id               INTEGER PRIMARY KEY,
+  name             TEXT    NOT NULL,
+  phone            TEXT    NOT NULL DEFAULT '',
+  phone_key        TEXT    NOT NULL DEFAULT '',
+  id_document      TEXT    NOT NULL DEFAULT '',
+  doc_key          TEXT    NOT NULL DEFAULT '',
+  email            TEXT    NOT NULL DEFAULT '',
+  regular          INTEGER NOT NULL DEFAULT 0,
+  blacklisted      INTEGER NOT NULL DEFAULT 0,
+  blacklist_reason TEXT    NOT NULL DEFAULT '',
+  notes            TEXT    NOT NULL DEFAULT '',
+  created_at       TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+  created_by       TEXT    NOT NULL DEFAULT '',
+  updated_at       TEXT,
+  updated_by       TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_guests_phone ON guests(phone_key);
+CREATE INDEX IF NOT EXISTS idx_guests_doc ON guests(doc_key);
+`);
+const addCols = (table, cols) => {
+  const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+  for (const [name, def] of cols) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+};
+addCols('stays', [['guest_id', 'INTEGER REFERENCES guests(id)'], ['ended_by', "TEXT NOT NULL DEFAULT ''"]]);
+addCols('reservations', [
+  ['guest_id', 'INTEGER REFERENCES guests(id)'],
+  ['created_by', "TEXT NOT NULL DEFAULT ''"],
+  ['checked_in_by', "TEXT NOT NULL DEFAULT ''"],
+  ['checkin_shift_id', 'INTEGER'],
+  ['checked_out_by', "TEXT NOT NULL DEFAULT ''"],
+  ['status_by', "TEXT NOT NULL DEFAULT ''"],
+  ['status_at', 'TEXT'],
+]);
+db.exec('CREATE INDEX IF NOT EXISTS idx_stays_guest ON stays(guest_id); CREATE INDEX IF NOT EXISTS idx_res_guest ON reservations(guest_id);');
+importExisting();
+}
+
+/** "+994 50 123-45-67" and "050 123 45 67" are the same number: compare the last 9 digits. */
+export const phoneKey = (p) => String(p || '').replace(/\D/g, '').slice(-9);
+/** Part of a number typed in a search: "055 99" → "5599" (the trunk 0 and country code are not stored). */
+const phonePart = (q) => String(q || '').replace(/\D/g, '').replace(/^(00994|994|0)/, '');
+/** "aa 1234567" → "AA1234567"; Latin and Azerbaijani letters, digits only. */
+export const docKey = (d) => String(d || '').toLocaleUpperCase('az').replace(/[^0-9A-ZƏÖÜÇŞĞİ]/g, '');
+const nameKey = (n) => String(n || '').trim().toLocaleLowerCase('az').replace(/\s+/g, ' ');
+
+function findGuest({ phone, id_document, name }) {
+  const dk = docKey(id_document);
+  if (dk.length >= 5) {
+    const g = db.prepare('SELECT * FROM guests WHERE doc_key = ? ORDER BY id LIMIT 1').get(dk);
+    if (g) return g;
+  }
+  const pk = phoneKey(phone);
+  if (pk.length >= 7) {
+    const g = db.prepare('SELECT * FROM guests WHERE phone_key = ? ORDER BY id LIMIT 1').get(pk);
+    if (g) return g;
+  }
+  if (dk.length < 5 && pk.length < 7 && nameKey(name)) {
+    // SQLite's lower() doesn't know Azerbaijani letters, so names are compared here.
+    return db.prepare(`SELECT * FROM guests WHERE phone_key = '' AND doc_key = '' ORDER BY id`).all()
+      .find((g) => nameKey(g.name) === nameKey(name)) || null;
+  }
+  return null;
+}
+
+/**
+ * The guest for a stay or reservation: the one picked in the form (guest_id), else one recognised by document
+ * or phone, else a new guest. Details the guest record lacks are filled in from the form; regular (DM) is
+ * only ever turned on here (turning it off is done on the guest's page).
+ */
+export function resolveGuest({ guest_id, name, phone = '', id_document = '', email = '', regular = false }, by = '') {
+  let g = guest_id ? db.prepare('SELECT * FROM guests WHERE id = ?').get(int(guest_id, 'Qonaq', { min: 1 })) : null;
+  if (!g) g = findGuest({ phone, id_document, name });
+  if (!g) {
+    const { lastInsertRowid } = db.prepare(`INSERT INTO guests(name, phone, phone_key, id_document, doc_key, email, regular, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(name, phone, phoneKey(phone), id_document, docKey(id_document), email, regular ? 1 : 0, nowStamp(), by);
+    return Number(lastInsertRowid);
+  }
+  const fill = {
+    phone: g.phone || phone, id_document: g.id_document || id_document, email: g.email || email,
+    regular: g.regular || (regular ? 1 : 0),
+  };
+  db.prepare(`UPDATE guests SET phone = ?, phone_key = ?, id_document = ?, doc_key = ?, email = ?, regular = ? WHERE id = ?`)
+    .run(fill.phone, phoneKey(fill.phone), fill.id_document, docKey(fill.id_document), fill.email, fill.regular, g.id);
+  return g.id;
+}
+
+/** A guest becomes regular (DM) by themselves on this visit: no button for it at reception. */
+export const DM_VISITS = 3;
+
+/**
+ * Called after a 12-hour stay is written or a reservation is checked in: from the DM_VISITS-th visit on the
+ * guest is marked regular, and the mark shows on their rows of the shift sheet. Returns the guest's DM mark.
+ */
+export function autoRegular(guestId) {
+  if (!guestId) return 0;
+  const g = db.prepare(`SELECT g.regular, ${VISITS} AS visits FROM guests g WHERE g.id = ?`).get(guestId);
+  if (!g) return 0;
+  if (!g.regular && g.visits >= DM_VISITS) {
+    db.prepare('UPDATE guests SET regular = 1 WHERE id = ?').run(guestId);
+    db.prepare('UPDATE stays SET regular = 1 WHERE guest_id = ?').run(guestId);
+    return 1;
+  }
+  return g.regular;
+}
+
+/** "Do not rent": reception is stopped; administrator / manager / finance may still go ahead with force. */
+export function assertNotBlacklisted(guestId, user, force = false) {
+  const g = guestId && db.prepare('SELECT name, blacklisted, blacklist_reason FROM guests WHERE id = ?').get(guestId);
+  if (!g || !g.blacklisted) return;
+  const why = g.blacklist_reason ? ` Səbəb: ${g.blacklist_reason}.` : '';
+  if (force && (can(user, 'guests') || can(user, 'finance'))) return;
+  throw new HttpError(409, `${g.name} qara siyahıdadır.${why} Yerləşdirmək üçün rəhbərin icazəsi lazımdır.`, 'blacklisted');
+}
+
+// ---- once: guests from the stays and reservations recorded so far
+function importExisting() {
+  if (db.prepare("SELECT 1 FROM settings WHERE key = 'guests_v1'").get()) return;
+  tx(() => {
+    const rows = [
+      ...db.prepare(`SELECT 'stay' AS kind, id, guest_name AS name, phone, '' AS id_document, '' AS email, regular, started_at AS at, created_by
+                     FROM stays WHERE guest_id IS NULL`).all(),
+      ...db.prepare(`SELECT 'res' AS kind, id, guest_name AS name, phone, id_document, email, 0 AS regular, check_in AS at, '' AS created_by
+                     FROM reservations WHERE guest_id IS NULL`).all(),
+    ].sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    const setStay = db.prepare('UPDATE stays SET guest_id = ? WHERE id = ?');
+    const setRes = db.prepare('UPDATE reservations SET guest_id = ? WHERE id = ?');
+    for (const r of rows) {
+      // The Excel habit: "DM" written in the phone column instead of a number.
+      const phone = /^\s*dm\s*$/i.test(r.phone || '') ? '' : r.phone || '';
+      const id = resolveGuest({ name: r.name, phone, id_document: r.id_document, email: r.email, regular: !!r.regular }, r.created_by);
+      (r.kind === 'stay' ? setStay : setRes).run(id, r.id);
+    }
+    db.exec("INSERT INTO settings(key, value) VALUES ('guests_v1', '1')");
+  });
+}
+
+// ---- reading
+const VISITS = `(SELECT COUNT(*) FROM stays s WHERE s.guest_id = g.id AND s.status != 'void')
+  + (SELECT COUNT(*) FROM reservations r WHERE r.guest_id = g.id AND r.status IN ('checked_in','checked_out'))`;
+const LAST = `MAX(COALESCE((SELECT MAX(started_at) FROM stays s WHERE s.guest_id = g.id AND s.status != 'void'), ''),
+  COALESCE((SELECT MAX(check_in) FROM reservations r WHERE r.guest_id = g.id AND r.status IN ('checked_in','checked_out')), ''))`;
+const SPENT = `(SELECT COALESCE(SUM(t.amount), 0) FROM transactions t JOIN stays s ON s.id = t.stay_id
+                  WHERE s.guest_id = g.id AND t.voided = 0 AND t.type = 'income')
+  + (SELECT COALESCE(SUM(CASE t.type WHEN 'payment' THEN t.amount ELSE -t.amount END), 0) FROM transactions t
+     JOIN reservations r ON r.id = t.reservation_id WHERE r.guest_id = g.id AND t.voided = 0 AND t.type IN ('payment','refund'))`;
+
+export function guestSummary(id) {
+  return db.prepare(`SELECT g.*, ${VISITS} AS visits, ${LAST} AS last_visit, ${SPENT} AS spent FROM guests g WHERE g.id = ?`).get(id) || null;
+}
+
+const guestInput = (b, ex) => {
+  const name = b.name === undefined ? ex.name : str(b.name, 120);
+  if (!name) throw new HttpError(400, 'Qonağın adı tələb olunur');
+  const pick = (k, n) => (b[k] === undefined ? ex[k] : str(b[k], n));
+  const blacklisted = b.blacklisted === undefined ? ex.blacklisted : (b.blacklisted ? 1 : 0);
+  const reason = pick('blacklist_reason', 300);
+  if (blacklisted && !reason) throw new HttpError(400, 'Qara siyahıya salmağın səbəbini yazın');
+  return {
+    name, phone: pick('phone', 50), id_document: pick('id_document', 80), email: pick('email', 120), notes: pick('notes', 1000),
+    regular: b.regular === undefined ? ex.regular : (b.regular ? 1 : 0), blacklisted, blacklist_reason: blacklisted ? reason : '',
+  };
+};
+
+export function registerGuestRoutes({ route, forbidden, who }) {
+  // Reception's search while filling in a stay or reservation: at least 2 characters, at most 8 guests.
+  route('GET', '/api/guests/lookup', 'any', ({ query, user }) => {
+    if (!can(user, 'checkinout') && !can(user, 'reservations.edit')) throw forbidden();
+    const q = str(query.q, 60);
+    if (q.length < 2) return [];
+    const like = `%${q}%`;
+    const pk = phonePart(q);
+    const dk = docKey(q);
+    return db.prepare(`
+      SELECT g.id, g.name, g.phone, g.id_document, g.email, g.regular, g.blacklisted, g.blacklist_reason, g.notes,
+             ${VISITS} AS visits, ${LAST} AS last_visit
+      FROM guests g
+      WHERE g.name LIKE ? OR (? != '' AND length(?) >= 3 AND g.phone_key LIKE ?) OR (? != '' AND length(?) >= 3 AND g.doc_key LIKE ?)
+      ORDER BY g.blacklisted DESC, g.regular DESC, visits DESC, last_visit DESC LIMIT 8`)
+      .all(like, pk, pk, `%${pk}%`, dk, dk, `%${dk}%`)
+      // older callers read guest_name
+      .map((g) => ({ ...g, guest_name: g.name }));
+  });
+
+  // The guest list: administrator / manager.
+  route('GET', '/api/guests', 'guests', ({ query }) => {
+    const where = ['1=1'];
+    const params = [];
+    const q = str(query.q, 60);
+    if (q) {
+      where.push('(g.name LIKE ? OR g.phone LIKE ? OR g.id_document LIKE ? OR (? != \'\' AND g.phone_key LIKE ?))');
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, phonePart(q), `%${phonePart(q)}%`);
+    }
+    if (query.filter === 'regular') where.push('g.regular = 1');
+    if (query.filter === 'blacklisted') where.push('g.blacklisted = 1');
+    return db.prepare(`SELECT g.*, ${VISITS} AS visits, ${LAST} AS last_visit, ${SPENT} AS spent
+      FROM guests g WHERE ${where.join(' AND ')} ORDER BY last_visit DESC, g.id DESC LIMIT 2000`).all(...params);
+  });
+
+  route('GET', '/api/guests/:id', 'guests', ({ params }) => {
+    const g = guestSummary(int(params.id, 'id'));
+    if (!g) throw new HttpError(404, 'Qonaq tapılmadı');
+    g.stays = db.prepare(`SELECT s.id, s.started_at, s.ended_at, s.due_at, s.status, s.price, s.persons, s.created_by, s.ended_by, s.shift_id,
+        r.number AS room_number,
+        (SELECT COALESCE(SUM(amount), 0) FROM transactions t WHERE t.stay_id = s.id AND t.voided = 0 AND t.type = 'income') AS paid,
+        (SELECT COUNT(*) FROM transactions t WHERE t.stay_id = s.id AND t.voided = 0 AND t.category = 'Restoran') AS orders,
+        (SELECT COALESCE(SUM(amount), 0) FROM transactions t WHERE t.stay_id = s.id AND t.voided = 0 AND t.category = 'Restoran') AS orders_sum
+      FROM stays s JOIN rooms r ON r.id = s.room_id WHERE s.guest_id = ? ORDER BY s.started_at DESC`).all(g.id);
+    g.reservations = db.prepare(`SELECT r.id, r.check_in, r.check_out, r.status, r.rate, r.created_by, r.checked_in_by, r.checked_out_by,
+        rm.number AS room_number,
+        (SELECT COALESCE(SUM(CASE t.type WHEN 'payment' THEN t.amount ELSE -t.amount END), 0) FROM transactions t
+          WHERE t.reservation_id = r.id AND t.voided = 0 AND t.type IN ('payment','refund')) AS paid
+      FROM reservations r JOIN rooms rm ON rm.id = r.room_id WHERE r.guest_id = ? ORDER BY r.check_in DESC`).all(g.id);
+    g.files = filesOfGuest(g.id);
+    return g;
+  });
+
+  route('PUT', '/api/guests/:id', 'guests', ({ params, body, user }) => tx(() => {
+    const ex = db.prepare('SELECT * FROM guests WHERE id = ?').get(int(params.id, 'id'));
+    if (!ex) throw new HttpError(404, 'Qonaq tapılmadı');
+    const d = guestInput(body, ex);
+    db.prepare(`UPDATE guests SET name = ?, phone = ?, phone_key = ?, id_document = ?, doc_key = ?, email = ?, notes = ?, regular = ?,
+      blacklisted = ?, blacklist_reason = ?, updated_at = ?, updated_by = ? WHERE id = ?`)
+      .run(d.name, d.phone, phoneKey(d.phone), d.id_document, docKey(d.id_document), d.email, d.notes, d.regular,
+        d.blacklisted, d.blacklist_reason, nowStamp(), who(user), ex.id);
+    // The DM mark on stays follows the guest (the shift sheet shows it per row).
+    db.prepare('UPDATE stays SET regular = ? WHERE guest_id = ?').run(d.regular, ex.id);
+    return guestSummary(ex.id);
+  }));
+}

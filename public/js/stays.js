@@ -1,0 +1,600 @@
+// Dialogs for the shift sheet: 12-hour stays, restaurant, expenses, wages, opening and closing the shift.
+// Used by the Növbə page and the room map. After a change they fire "data-changed" so the page re-renders.
+import { get, post, put } from './api.js';
+import {
+  esc, money, toCents, fromCents, timeOf, fmtShort, fmtStamp, openModal, confirmDialog, confirmDetails, handleForm, toast, options,
+  SHIFT_METHODS, SHIFT_EXPENSE_CATEGORIES, settings, can, personName, nowStamp, moneyInput, today, addDays, fromDmy,
+} from './ui.js';
+import { attachGuestPicker, confirmBlacklisted } from './guestPicker.js';
+import { changed, voidTransaction } from './actions.js';
+import { icon } from './icons.js';
+import { fileField, wireFileField } from './idFiles.js';
+
+
+function cents(v, label) {
+  const c = toCents(v);
+  if (isNaN(c)) throw new Error(`${label} rəqəm olmalıdır, məsələn 30 və ya 29,50`);
+  return c;
+}
+
+/**
+ * Check-in time typed by reception: "23:15" (today, or yesterday if that is still ahead of now — entered
+ * after midnight) or "22.12.2026 23:15". Returns "YYYY-MM-DD HH:MM" or null.
+ */
+function parseStamp(v) {
+  const t = String(v ?? '').trim();
+  let m = t.match(/^(\d{1,2})[:.](\d{2})$/);
+  if (m) {
+    if (Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+    let s = `${today()} ${m[1].padStart(2, '0')}:${m[2]}`;
+    if (s > nowStamp()) s = `${addDays(today(), -1)} ${s.slice(11)}`;
+    return s;
+  }
+  m = t.match(/^(.+?)\s+(\d{1,2})[:.](\d{2})$/);
+  if (m) {
+    const iso = fromDmy(m[1]);
+    if (!iso || Number(m[2]) > 23 || Number(m[3]) > 59) return null;
+    return `${iso} ${m[2].padStart(2, '0')}:${m[3]}`;
+  }
+  return null;
+}
+const badTime = () => { throw new Error('Giriş vaxtını belə yazın: 23:15 və ya 22.12.2026 23:15'); };
+
+/** The three payment boxes (cash / POS / transfer) used in several dialogs. */
+const payFields = (cash = '') => `
+  <div class="grid-3 pay-fields">
+    <label class="field"><span>Nağd</span>${moneyInput('cash', cash)}</label>
+    <label class="field"><span>POS terminal</span>${moneyInput('pos', '', 'placeholder="0,00"')}</label>
+    <label class="field"><span>Köçürmə (karta)</span>${moneyInput('transfer', '', 'placeholder="0,00"')}</label>
+  </div>`;
+const readPay = (v) => ({ cash: cents(v.cash, 'Nağd'), pos: cents(v.pos, 'POS'), transfer: cents(v.transfer, 'Köçürmə') });
+
+/** Runs a request; a "dirty room" / "already booked" answer asks once and repeats it with force. */
+// A save the server refused with a question (dirty or reserved room, blacklisted guest): ask, then resend
+// with the matching override. Each question is asked once.
+async function withForce(send) {
+  const o = {};
+  for (;;) {
+    try { return await send(o); } catch (e) {
+      if (e.code === 'blacklisted' && !o.force_blacklist) {
+        if (!(await confirmBlacklisted(e))) return null;
+        o.force_blacklist = true;
+      } else if ((e.code === 'room_dirty' || e.code === 'room_reserved') && !o.force) {
+        const ok = await confirmDialog(`${e.message} Yenə də yerləşdirilsin?`, { title: 'Diqqət', icon: 'alert', tone: 'warn', ok: 'Yenə də yerləşdir' });
+        if (!ok) return null;
+        o.force = true;
+      } else throw e;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ new 12-hour stay
+export async function openStayForm({ room_id = null } = {}) {
+  let map;
+  try { map = await get('/map'); } catch (e) { return toast(e.message, 'error'); }
+  const hours = Number(settings.stay_hours) || 12;
+  const free = map.rooms.filter((r) => !r.occupant && r.housekeeping !== 'out_of_order');
+  if (!free.length) return toast('Boş otaq yoxdur', 'error');
+  const roomOptions = [...new Set(free.map((r) => r.floor))].map((f) => `<optgroup label="Mərtəbə ${f}">${
+    free.filter((r) => r.floor === f).map((r) => `<option value="${r.id}" ${r.id === room_id ? 'selected' : ''}>${esc(r.number)} · ${
+      r.housekeeping === 'dirty' ? 'çirkli' : 'təmiz'}${r.booking ? ' · bron var' : ''} · ${money(r.rate)}</option>`).join('')}</optgroup>`).join('');
+
+  openModal({
+    title: `Yeni giriş · ${hours} saat`,
+    wide: true,
+    body: `
+      <form class="form" autocomplete="off">
+        <div class="grid-3">
+          <label class="field"><span>Otaq *</span><select name="room_id" required data-room-picker>${room_id ? '' : '<option value="">Otaq seçin</option>'}${roomOptions}</select></label>
+          <label class="field span-2"><span>Ad Soyad *</span><input name="guest_name" required autofocus></label>
+        </div>
+        <div class="grid-2">
+          <label class="field"><span>Telefon</span><input name="phone" inputmode="tel"></label>
+          <label class="field"><span>Nəfər</span><input name="persons" type="number" min="1" max="20" value="1"></label>
+        </div>
+        <div class="grid-3">
+          <label class="field"><span>Qiymət</span>${moneyInput('price', '')}</label>
+          <label class="field"><span>Giriş vaxtı</span><input name="started_at" placeholder="indi · məs. 23:15" inputmode="numeric"></label>
+          <div class="field"><span>Çıxış</span><div class="static" data-due>—</div></div>
+        </div>
+        <h4>İndi alınan ödəniş</h4>
+        ${payFields()}
+        <label class="field"><span>Qeyd</span><input name="notes"></label>
+        ${fileField()}
+        <p class="hint">Giriş vaxtını boş qoysanız, indiki vaxt yazılır. Sonradan yazanda: 23:15 və ya 22.12.2026 23:15.</p>
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot">
+          <button type="button" class="btn" data-close>İmtina</button>
+          <button type="submit" class="btn primary">Giriş et</button>
+        </footer>
+      </form>`,
+    onMount(el, close) {
+      const f = el.querySelector('form');
+      let priceTouched = false;
+      let cashTouched = false;
+      const setRoom = () => {
+        const r = free.find((x) => String(x.id) === f.room_id.value);
+        if (r && !priceTouched) f.price.value = fromCents(r.rate);
+        if (!cashTouched) f.cash.value = f.price.value;
+      };
+      const setDue = () => {
+        const start = parseStamp(f.started_at.value) || nowStamp();
+        f.started_at.classList.toggle('invalid', !!f.started_at.value.trim() && !parseStamp(f.started_at.value));
+        const d = new Date(start.replace(' ', 'T') + ':00Z');
+        d.setUTCHours(d.getUTCHours() + hours);
+        const s = d.toISOString().slice(0, 16).replace('T', ' ');
+        el.querySelector('[data-due]').textContent = `${fmtShort(s.slice(0, 10))} ${timeOf(s)}`;
+      };
+      f.room_id.addEventListener('change', setRoom);
+      f.price.addEventListener('input', () => { priceTouched = true; if (!cashTouched) f.cash.value = f.price.value; });
+      f.cash.addEventListener('input', () => { cashTouched = true; });
+      f.started_at.addEventListener('input', setDue);
+      setRoom();
+      setDue();
+
+      // Returning guests: name, phone → suggestions; picking one fills the form and shows the signals.
+      attachGuestPicker(f);
+      const docs = wireFileField(el);
+
+      handleForm(f, async (v) => {
+        if (!v.room_id) throw new Error('Otaq seçin');
+        const payload = {
+          room_id: Number(v.room_id), guest_name: v.guest_name, phone: v.phone, persons: v.persons,
+          notes: v.notes, price: cents(v.price, 'Qiymət'), ...readPay(v), guest_id: v.guest_id || undefined,
+          started_at: v.started_at.trim() ? parseStamp(v.started_at) || badTime() : undefined,
+        };
+        const saved = await withForce((o) => post('/stays', { ...payload, ...o }));
+        if (!saved) return;
+        await docs.upload(saved.guest_id, { stay_id: saved.id });
+        close();
+        toast(`${saved.guest_name} yerləşdirildi — otaq ${saved.room_number}`);
+        changed();
+      });
+    },
+  });
+}
+
+// ------------------------------------------------------------------ payments, extend, check-out, void
+export function openStayPayment(stay) {
+  openModal({
+    title: `Ödəniş · ${stay.guest_name}`,
+    body: `
+      <form class="form">
+        ${stay.due > 0 ? `<p class="hint">Qalan borc: <strong class="neg">${money(stay.due)}</strong></p>` : ''}
+        ${payFields(stay.due > 0 ? fromCents(stay.due) : '')}
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Ödənişi qeyd et</button></footer>
+      </form>`,
+    onMount(el, close) {
+      handleForm(el.querySelector('form'), async (v) => {
+        await post(`/stays/${stay.id}/pay`, readPay(v));
+        close();
+        toast('Ödəniş qeyd edildi');
+        changed();
+      });
+    },
+  });
+}
+
+/** Price of one extra hour: the setting, or the room rate spread over the stay length (rounded up to 0,50). */
+export function hourRate(roomRate) {
+  if (Number(settings.hour_rate) > 0) return Number(settings.hour_rate);
+  const hours = Number(settings.stay_hours) || 12;
+  return Math.ceil((roomRate || 0) / hours / 50) * 50;
+}
+
+/** "Uzat": only the extension — by 1, 2, 3 hours, a whole stay, or any number of hours typed in. */
+export function openStayExtend(stay, roomRate) {
+  const full = Number(settings.stay_hours) || 12;
+  const rate = roomRate ?? 0;
+  const priceFor = (h) => (h === full ? rate : h * hourRate(rate));
+  openModal({
+    title: `Uzat · ${stay.guest_name}`,
+    body: `
+      <form class="form">
+        <p class="hint">Otaq ${esc(stay.room_number ?? '')} · indiki çıxış <strong>${fmtStamp(stay.due_at)}</strong>
+          ${stay.due_at < nowStamp() ? '<span class="neg">(vaxtı keçib)</span>' : ''}</p>
+        <div class="field"><span>Nə qədər?</span>
+          <div class="hour-chips">
+            ${[1, 2, 3].map((h) => `<button type="button" class="hchip" data-h="${h}">+${h} saat</button>`).join('')}
+            <button type="button" class="hchip" data-h="${full}">+${full} saat</button>
+            <label class="hchip-input"><input name="hours" type="number" min="1" max="72" placeholder="başqa" aria-label="Saat"><span>saat</span></label>
+          </div>
+        </div>
+        <div class="extend-result" data-result>Saat seçin</div>
+        <label class="field"><span>Əlavə qiymət</span>${moneyInput('price', '')}</label>
+        <p class="hint">Saatlıq: ${money(hourRate(rate))} · ${full} saat: ${money(rate)}. Qiyməti dəyişmək olar.</p>
+        <h4>İndi alınan ödəniş</h4>
+        ${payFields('')}
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Uzat</button></footer>
+      </form>`,
+    onMount(el, close) {
+      const f = el.querySelector('form');
+      const result = el.querySelector('[data-result]');
+      let hours = 0;
+      const set = (h, fromChip) => {
+        hours = h;
+        el.querySelectorAll('.hchip').forEach((c) => c.classList.toggle('on', fromChip && Number(c.dataset.h) === h));
+        if (fromChip) f.hours.value = '';
+        if (!(h > 0)) { result.textContent = 'Saat seçin'; return; }
+        const p = fromCents(priceFor(h));
+        f.price.value = p;
+        f.cash.value = p;
+        result.innerHTML = `Yeni çıxış: <strong>${fmtStamp(addHoursStamp(stay.due_at, h))}</strong> · +${h} saat`;
+      };
+      el.querySelectorAll('.hchip').forEach((c) => c.addEventListener('click', () => set(Number(c.dataset.h), true)));
+      f.hours.addEventListener('input', () => set(Math.min(72, Number(f.hours.value) || 0), false));
+      f.price.addEventListener('input', () => { f.cash.value = f.price.value; });
+      handleForm(f, async (v) => {
+        if (!(hours >= 1)) throw new Error('Neçə saat uzadılacağını seçin');
+        const r = await post(`/stays/${stay.id}/extend`, { hours, price: cents(v.price, 'Qiymət'), ...readPay(v) });
+        close();
+        toast(`Qalma ${hours} saat uzadıldı — çıxış ${fmtStamp(r.due_at)}`);
+        changed();
+      });
+    },
+  });
+}
+
+/** "YYYY-MM-DD HH:MM" + hours, in local time. */
+function addHoursStamp(stamp, h) {
+  const d = new Date(stamp.replace(' ', 'T'));
+  d.setMinutes(d.getMinutes() + Math.round(h * 60));
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** The confirmation card for a 12-hour stay. */
+function stayDetails(stay, question, note) {
+  const paid = stay.price - Math.max(0, stay.due || 0);
+  return confirmDetails({
+    strong: stay.guest_name, question,
+    who: { name: stay.guest_name, badge: stay.regular ? ['Daimi müştəri', 'good'] : ['Qonaq', 'info'],
+      line: `${stay.persons || 1} nəfər${stay.phone ? ` · ${stay.phone}` : ''}` },
+    tiles: [
+      { icon: 'door', label: 'Otaq', value: String(stay.room_number ?? ''), line: '12 saatlıq' },
+      { icon: 'clock', label: 'Vaxt', value: `${fmtStamp(stay.started_at)} → ${timeOf(stay.due_at)}`, line: stay.due_at < nowStamp() ? 'vaxtı bitib' : `çıxış ${fmtStamp(stay.due_at)}` },
+      { icon: 'card', label: 'Ödəniş', value: money(stay.price), badge: stay.due > 0 ? [`Borc · ${money(stay.due)}`, 'bad'] : paid > 0 ? ['Ödənilib', 'good'] : ['—', 'info'] },
+    ],
+    note,
+  });
+}
+
+export async function checkoutStay(stay) {
+  const ok = await confirmDialog('', {
+    title: 'Çıxışı təsdiqlə', subtitle: `12 saatlıq qonaq · Otaq ${stay.room_number ?? ''}`, icon: 'logout', tone: stay.due > 0 ? 'bad' : 'warn',
+    danger: stay.due > 0, ok: stay.due > 0 ? 'Borcla çıxış et' : 'Çıxış et', okIcon: 'logout',
+    html: stayDetails(stay, 'çıxış etsin?', stay.due > 0
+      ? `Diqqət: ${money(stay.due)} borcu var. Çıxışdan sonra otaq çirkli kimi qeyd olunacaq.`
+      : 'Çıxışdan sonra otaq çirkli kimi qeyd olunacaq.'),
+  });
+  if (!ok) return;
+  try { await post(`/stays/${stay.id}/checkout`); toast(`${stay.guest_name} çıxış etdi`); changed(); } catch (e) { toast(e.message, 'error'); }
+}
+
+export async function voidStay(stay) {
+  const ok = await confirmDialog('', {
+    title: 'Girişi ləğv et', subtitle: `Səhv yazılmış giriş · Otaq ${stay.room_number ?? ''}`, icon: 'ban', danger: true, ok: 'Ləğv et', okIcon: 'ban', cancel: 'Geri',
+    html: stayDetails(stay, '— bu giriş və onun bütün ödənişləri ləğv edilsin?', 'Tarixçədə qalacaq, amma növbənin hesablamalarına daxil olmayacaq.'),
+  });
+  if (!ok) return;
+  try { await post(`/stays/${stay.id}/void`); toast('Giriş ləğv edildi'); changed(); } catch (e) { toast(e.message, 'error'); }
+}
+
+export function editStay(stay) {
+  openModal({
+    title: `Düzəliş · ${stay.guest_name}`,
+    body: `
+      <form class="form">
+        <label class="field"><span>Ad Soyad</span><input name="guest_name" value="${esc(stay.guest_name)}" required></label>
+        <div class="grid-2">
+          <label class="field"><span>Telefon</span><input name="phone" value="${esc(stay.phone)}"></label>
+          <label class="field"><span>Nəfər</span><input name="persons" type="number" min="1" value="${stay.persons}"></label>
+        </div>
+        <label class="field"><span>Qiymət</span>${moneyInput('price', fromCents(stay.price))}</label>
+        <label class="field"><span>Qeyd</span><input name="notes" value="${esc(stay.notes)}"></label>
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Yadda saxla</button></footer>
+      </form>`,
+    onMount(el, close) {
+      handleForm(el.querySelector('form'), async (v) => {
+        await put(`/stays/${stay.id}`, { ...v, price: cents(v.price, 'Qiymət') });
+        close();
+        toast('Yadda saxlanıldı');
+        changed();
+      });
+    },
+  });
+}
+
+// ------------------------------------------------------------------ one stay: everything written on it
+const METHOD_NAME = { cash: 'nağd', card: 'POS', transfer: 'köçürmə' };
+/**
+ * What the guest paid and ordered during a 12-hour stay: room payments and restaurant orders, each with the
+ * time, method and who wrote it; voided entries stay visible (struck through) with who voided them.
+ * Opened from the shift sheet (a click on the guest) and from the guest's history.
+ */
+export async function openStayDetails(stayId) {
+  let s;
+  try { s = await get(`/stays/${stayId}`); } catch (e) { return toast(e.message, 'error'); }
+  const orders = s.transactions.filter((t) => t.category === 'Restoran');
+  const room = s.transactions.filter((t) => t.category !== 'Restoran');
+  const row = (t) => `
+    <tr class="${t.voided ? 'voided' : ''}">
+      <td class="nowrap">${fmtShort(t.created_at.slice(0, 10))} ${timeOf(t.created_at)}</td>
+      <td>${esc(t.category === 'Restoran' ? (t.description && t.description !== `${s.guest_name} · otaq ${s.room_number}` ? t.description : 'Restoran') : t.description || t.category)}
+        ${t.voided ? `<div class="muted small">ləğv edildi${t.voided_by ? ` · ${esc(personName(t.voided_by))}` : ''}${t.voided_at ? ` · ${timeOf(t.voided_at)}` : ''}</div>` : ''}</td>
+      <td>${METHOD_NAME[t.method] || esc(t.method)}</td>
+      <td class="muted">${esc(t.created_by ? personName(t.created_by) : '')}</td>
+      <td class="num strong">${money(t.amount)}</td>
+      <td class="actions">${can('shift') && !t.voided && s.status !== 'void' ? `<button type="button" class="icon-btn" title="Ləğv et" data-void="${t.id}">×</button>` : ''}</td>
+    </tr>`;
+  const table = (list, emptyText) => (list.length
+    ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Vaxt</th><th>Nə</th><th>Üsul</th><th>Kim yazıb</th><th class="num">Məbləğ</th><th></th></tr></thead>
+        <tbody>${list.map(row).join('')}</tbody></table></div>`
+    : `<p class="muted">${emptyText}</p>`);
+  openModal({
+    title: `${s.guest_name} · otaq ${s.room_number}`, wide: true, icon: 'receipt',
+    subtitle: `${fmtStamp(s.started_at)} → ${fmtStamp(s.ended_at || s.due_at)}${s.status === 'void' ? ' · ləğv edilib' : ''}`,
+    body: `
+      <div class="ctiles">
+        <div class="ctile"><div class="ct-label">${icon('door')} Otaq</div><div class="ct-value">${money(s.room_paid)}</div><div class="ct-line">qiymət ${money(s.price)}${s.due > 0 ? ` · borc ${money(s.due)}` : ''}</div></div>
+        <div class="ctile"><div class="ct-label">${icon('utensils')} Sifarişlər</div><div class="ct-value">${money(s.restaurant)}</div><div class="ct-line">${orders.filter((t) => !t.voided).length} sifariş</div></div>
+        <div class="ctile"><div class="ct-label">${icon('cash')} Cəmi</div><div class="ct-value">${money(s.room_paid + s.restaurant)}</div><div class="ct-line">${s.persons} nəfər</div></div>
+      </div>
+      <h4>${icon('utensils')} Sifarişlər</h4>
+      ${table(orders, 'Bu qonaq heç nə sifariş etməyib.')}
+      <h4>${icon('door')} Otaq ödənişləri</h4>
+      ${table(room, 'Otaq üçün ödəniş yazılmayıb.')}
+      ${s.notes ? `<p class="hint">${icon('info')} ${esc(s.notes)}</p>` : ''}
+      <footer class="modal-foot">
+        ${s.shift_id && !location.hash.startsWith('#/shift') ? `<a class="btn" href="#/shift/${s.shift_id}" data-close>Növbəyə bax</a>` : ''}
+        <button type="button" class="btn primary" data-close>Bağla</button>
+      </footer>`,
+    onMount(el, close) {
+      // A wrong order or payment: voided here (the shift must still be open; the server checks).
+      el.querySelectorAll('[data-void]').forEach((b) => b.addEventListener('click', async () => {
+        const t = s.transactions.find((x) => x.id === Number(b.dataset.void));
+        close();
+        await voidTransaction(t);
+      }));
+    },
+  });
+}
+
+// ------------------------------------------------------------------ restaurant, expense, wage
+export function openRestaurant(stays = [], stayId = null) {
+  const active = stays.filter((s) => s.status !== 'void');
+  openModal({
+    title: 'Restoran satışı',
+    body: `
+      <form class="form">
+        <label class="field"><span>Kimə</span><select name="stay_id">
+          <option value="">Otaqsız (ayrıca satış)</option>
+          ${active.map((s) => `<option value="${s.id}" ${s.id === stayId ? 'selected' : ''}>${esc(s.room_number)} · ${esc(s.guest_name)}</option>`).join('')}
+        </select></label>
+        <div class="grid-2">
+          <label class="field"><span>Məbləğ</span>${moneyInput('amount', '', 'autofocus')}</label>
+          <label class="field"><span>Ödəmə üsulu</span><select name="method">${options(SHIFT_METHODS, 'cash')}</select></label>
+        </div>
+        <label class="field"><span>Nə alınıb</span><input name="description" placeholder="məs. 2 çay, səhər yeməyi"></label>
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Qeyd et</button></footer>
+      </form>`,
+    onMount(el, close) {
+      handleForm(el.querySelector('form'), async (v) => {
+        const amount = cents(v.amount, 'Məbləğ');
+        if (!(amount > 0)) throw new Error('Sıfırdan böyük məbləğ daxil edin');
+        await post('/shift/restaurant', { ...v, amount, stay_id: v.stay_id ? Number(v.stay_id) : null });
+        close();
+        toast(`Restoran: ${money(amount)} qeyd edildi`);
+        changed();
+      });
+    },
+  });
+}
+
+export function openShiftExpense() {
+  openModal({
+    title: 'Xərc',
+    body: `
+      <form class="form">
+        <div class="grid-2">
+          <label class="field"><span>Kateqoriya</span><select name="category">${options(SHIFT_EXPENSE_CATEGORIES)}</select></label>
+          <label class="field"><span>Məbləğ</span>${moneyInput('amount', '', 'autofocus')}</label>
+        </div>
+        <label class="field"><span>Nə üçün</span><input name="description" placeholder="məs. kələm, yumurta / taksi"></label>
+        <label class="field"><span>Ödəmə üsulu</span><select name="method">${options(SHIFT_METHODS, 'cash')}</select></label>
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Qeyd et</button></footer>
+      </form>`,
+    onMount(el, close) {
+      handleForm(el.querySelector('form'), async (v) => {
+        const amount = cents(v.amount, 'Məbləğ');
+        if (!(amount > 0)) throw new Error('Sıfırdan böyük məbləğ daxil edin');
+        await post('/shift/expense', { ...v, amount });
+        close();
+        toast(`Xərc: ${money(amount)} qeyd edildi`);
+        changed();
+      });
+    },
+  });
+}
+
+export async function openWage() {
+  let staff = [];
+  try { staff = (await get('/staff')).filter((s) => s.active); } catch (e) { return toast(e.message, 'error'); }
+  openModal({
+    title: 'Əmək haqqı',
+    body: `
+      <form class="form">
+        <label class="field"><span>Kimə</span><select name="staff_id">
+          ${staff.map((s) => `<option value="${s.id}">${esc(s.name)}${s.role ? ` · ${esc(s.role)}` : ''}</option>`).join('')}
+          <option value="">Başqa (adı yazın)</option>
+        </select></label>
+        <label class="field" data-other ${staff.length ? 'hidden' : ''}><span>Ad</span><input name="name"></label>
+        <label class="field"><span>Məbləğ · nağd, kassadan</span>${moneyInput('amount', staff[0] ? fromCents(staff[0].daily_wage) : '')}</label>
+        <label class="field"><span>Qeyd</span><input name="description" placeholder="məs. gündüz / gecə, avans"></label>
+        ${staff.length ? '' : '<p class="hint">İşçi siyahısını Ayarlar → İşçilər bölməsində doldurmaq olar.</p>'}
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Qeyd et</button></footer>
+      </form>`,
+    onMount(el, close) {
+      const f = el.querySelector('form');
+      const other = el.querySelector('[data-other]');
+      f.staff_id.addEventListener('change', () => {
+        const s = staff.find((x) => String(x.id) === f.staff_id.value);
+        other.hidden = !!s;
+        if (s) f.amount.value = fromCents(s.daily_wage);
+      });
+      handleForm(f, async (v) => {
+        const amount = cents(v.amount, 'Məbləğ');
+        if (!(amount > 0)) throw new Error('Sıfırdan böyük məbləğ daxil edin');
+        await post('/shift/wage', { ...v, amount, method: 'cash', staff_id: v.staff_id ? Number(v.staff_id) : null });
+        close();
+        toast(`Əmək haqqı: ${money(amount)} qeyd edildi`);
+        changed();
+      });
+    },
+  });
+}
+
+// ------------------------------------------------------------------ open / close the shift
+/** After taking over: did the drawer match what the previous shift counted? */
+function handoverResult(title, diff, extra = '') {
+  openModal({
+    title,
+    body: `
+      ${extra}
+      <dl class="bill">
+        <dt class="strong">Təhvil</dt>
+        <dd class="strong ${diff < 0 ? 'neg' : diff > 0 ? 'pos' : ''}">${diff == null ? '—' : diff === 0 ? 'düz gəlir ✓'
+          : diff < 0 ? `${money(-diff)} az (əvvəlki növbənin saydığından)` : `${money(diff)} artıq`}</dd>
+      </dl>
+      ${diff ? '<p class="hint">Fərq növbə hesabatında "Təhvil fərqi" kimi görünəcək.</p>' : ''}
+      <footer class="modal-foot"><button type="button" class="btn primary" data-close>Davam et</button></footer>`,
+  });
+}
+
+/**
+ * Taking over the drawer after the previous shift closed: the incoming person counts the cash. With blind
+ * count the amount handed over is not shown first (suggested = null).
+ */
+export function openShiftDialog(suggested = 0, previous = null) {
+  const blind = suggested == null;
+  openModal({
+    title: 'Növbəni təhvil al',
+    body: `
+      <form class="form">
+        ${previous ? `<p class="hint">Təhvil verən: <strong>${esc(previous.closed_by || '—')}</strong> · ${fmtStamp(previous.closed_at)}</p>` : ''}
+        <label class="field"><span>Kassadakı nağd pulu sayın</span>${moneyInput('opening_cash', blind ? '' : fromCents(suggested), 'autofocus')}</label>
+        <p class="hint">${blind ? 'Pulu sayıb yazın — əvvəlki növbənin saydığı ilə sonra müqayisə olunacaq.' : 'Əvvəlki növbədən təhvil alınan nağdı sayıb yazın.'}</p>
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Təhvil al və növbəni aç</button></footer>
+      </form>`,
+    onMount(el, close) {
+      handleForm(el.querySelector('form'), async (v) => {
+        if (!String(v.opening_cash).trim()) throw new Error('Kassadakı nağd pulu sayıb yazın');
+        const res = await post('/shift/open', { opening_cash: cents(v.opening_cash, 'Nağd') });
+        close();
+        changed();
+        if (res.summary.handover_diff == null) toast('Növbə açıldı');
+        else handoverResult('Növbə açıldı', res.summary.handover_diff);
+      });
+    },
+  });
+}
+
+/** The other person left without closing: count the drawer, which closes their shift and opens yours. */
+export function takeoverDialog(shift) {
+  openModal({
+    title: 'Növbəni təhvil al',
+    body: `
+      <form class="form">
+        <p class="hint">Növbə hələ <strong>${esc(shift.opened_by || 'naməlum işçi')}</strong>-dədir (${fmtStamp(shift.opened_at)}-dan).
+          Kassanı sayın: onun növbəsi bu məbləğlə bağlanacaq, sizinki eyni məbləğlə açılacaq.</p>
+        <label class="field"><span>Kassadakı nağd pul</span>${moneyInput('counted_cash', '', 'autofocus')}</label>
+        <label class="field"><span>Qeyd</span><textarea name="notes" rows="2" placeholder="məs. Hikmət gedəndə növbəni bağlamadı"></textarea></label>
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Təhvil al</button></footer>
+      </form>`,
+    onMount(el, close) {
+      handleForm(el.querySelector('form'), async (v) => {
+        if (!String(v.counted_cash).trim()) throw new Error('Kassadakı nağd pulu sayıb yazın');
+        const c = cents(v.counted_cash, 'Sayılan nağd');
+        if (!(await confirmDialog(`Sayılan nağd: ${money(c)}. ${shift.opened_by || 'Əvvəlki'} növbəsi bağlanıb sizinki açılsın?`, { title: 'Növbəni təhvil al', icon: 'swap', ok: 'Təhvil al', okIcon: 'swap' }))) return;
+        const res = await post('/shift/takeover', { counted_cash: c, notes: v.notes });
+        close();
+        changed();
+        toast(`Növbə #${res.shift.id} sizindir`);
+      });
+    },
+  });
+}
+
+export function closeShiftDialog(summary) {
+  const blind = summary.expected_cash == null;
+  openModal({
+    title: 'Növbəni bağla',
+    body: `
+      <form class="form">
+        ${blind ? `
+        <p class="lead">Kassadakı nağd pulu sayın və yazın.</p>
+        <p class="hint">Kor sayım: kassada nə qədər olmalı olduğu sayımdan sonra göstəriləcək.</p>
+        <dl class="bill">
+          <dt>POS terminal (çekə baxın)</dt><dd>${money(summary.in_by.card - summary.out_by.card)}</dd>
+          ${summary.in_by.transfer || summary.out_by.transfer ? `<dt>Köçürmə</dt><dd>${money(summary.in_by.transfer - summary.out_by.transfer)}</dd>` : ''}
+        </dl>` : `
+        <dl class="bill">
+          <dt>Açılışda kassada</dt><dd>${money(summary.opening_cash)}</dd>
+          <dt>Nağd mədaxil</dt><dd>+ ${money(summary.in_by.cash)}</dd>
+          <dt>Nağd məxaric</dt><dd>− ${money(summary.out_by.cash)}</dd>
+          <dt class="strong">Kassada olmalıdır</dt><dd class="strong">${money(summary.expected_cash)}</dd>
+          <dt>POS terminal</dt><dd>${money(summary.in_by.card - summary.out_by.card)}</dd>
+          ${summary.in_by.transfer || summary.out_by.transfer ? `<dt>Köçürmə</dt><dd>${money(summary.in_by.transfer - summary.out_by.transfer)}</dd>` : ''}
+        </dl>`}
+        <label class="field"><span>Sayılan nağd pul</span>${moneyInput('counted_cash', blind ? '' : fromCents(summary.expected_cash), 'autofocus')}</label>
+        <p class="hint" data-diff></p>
+        <label class="field"><span>Təhvil qeydi — növbəti növbə görəcək</span><textarea name="notes" rows="3"
+          placeholder="məs. 204-ün kondisioneri xarabdır; 105-dəki qonaq 2 saat uzadacaq; kassanı Aynurə təhvil verdim"></textarea></label>
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Növbəni bağla</button></footer>
+      </form>`,
+    onMount(el, close) {
+      const f = el.querySelector('form');
+      const diff = el.querySelector('[data-diff]');
+      const show = () => {
+        if (blind) return;
+        const c = toCents(f.counted_cash.value);
+        if (isNaN(c)) { diff.textContent = ''; return; }
+        const d = c - summary.expected_cash;
+        diff.innerHTML = d === 0 ? 'Kassa düz gəlir ✓' : d < 0 ? `<span class="neg">Kəsir: ${money(-d)}</span>` : `<span class="pos">Artıq: ${money(d)}</span>`;
+      };
+      f.counted_cash.addEventListener('input', show);
+      show();
+      handleForm(f, async (v) => {
+        if (!String(v.counted_cash).trim()) throw new Error('Kassadakı nağd pulu sayıb yazın');
+        const counted = cents(v.counted_cash, 'Sayılan nağd');
+        if (blind && !(await confirmDialog(`Sayılan nağd: ${money(counted)}. Növbə bağlansın? Sonra dəyişmək olmaz.`, { title: 'Növbəni bağla', icon: 'lock', tone: 'warn', ok: 'Bağla', okIcon: 'lock' }))) return;
+        const res = await post('/shift/close', { counted_cash: counted, notes: v.notes });
+        close();
+        changed();
+        const s = res.summary;
+        const d = s.difference;
+        openModal({
+          title: `Növbə #${res.shift.id} bağlandı`,
+          body: `
+            <dl class="bill">
+              <dt>Kassada olmalı idi</dt><dd>${money(s.expected_cash)}</dd>
+              <dt>Sayılan</dt><dd>${money(s.counted_cash)}</dd>
+              <dt class="strong">${d === 0 ? 'Fərq' : d < 0 ? 'Kəsir' : 'Artıq'}</dt>
+              <dd class="strong ${d < 0 ? 'neg' : d > 0 ? 'pos' : ''}">${d === 0 ? 'düz gəlir ✓' : money(Math.abs(d))}</dd>
+            </dl>
+            <footer class="modal-foot"><button type="button" class="btn primary" data-close>Bağla</button></footer>`,
+        });
+      });
+    },
+  });
+}
+

@@ -30,10 +30,12 @@ CREATE TABLE IF NOT EXISTS user_groups (
 export const PERMISSIONS = [
   'reservations.view', // see guests: reception page, reservations, names on the room map
   'reservations.edit', // create, change, cancel reservations
-  'checkinout',        // check guests in and out (including the payment at check-out)
+  'checkinout',        // check guests in and out (including the payment at check-out), 12-hour stays
+  'shift',             // the shift sheet: open/close the shift, restaurant sales, daily expenses and wages
   'folio',             // charges, payments and refunds on a guest's bill
   'housekeeping',      // mark rooms clean / dirty / out of order
   'finance',           // money page: reports, other income, expenses
+  'guests',            // the guest list: history, spending, blacklist, export (reception only searches)
   'rooms',             // add and change rooms and their prices
   'settings',          // hotel name and currency
 ];
@@ -43,7 +45,7 @@ const NEEDS_VIEW = ['reservations.edit', 'checkinout', 'folio'];
 const DEFAULT_GROUPS = [
   ['Administrator', [], 1],
   ['Menecer', PERMISSIONS.filter((p) => p !== 'settings'), 0],
-  ['Resepşn', ['reservations.view', 'reservations.edit', 'checkinout', 'folio', 'housekeeping'], 0],
+  ['Resepşn', ['reservations.view', 'reservations.edit', 'checkinout', 'shift', 'folio', 'housekeeping'], 0],
   ['Təmizlik xidməti', ['housekeeping'], 0],
   ['Mühasib', ['reservations.view', 'finance'], 0],
 ];
@@ -54,6 +56,28 @@ if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'group_
 if (db.prepare('SELECT COUNT(*) AS n FROM user_groups').get().n === 0) {
   const ins = db.prepare('INSERT INTO user_groups(name, permissions, is_admin) VALUES (?, ?, ?)');
   for (const [name, perms, admin] of DEFAULT_GROUPS) ins.run(name, JSON.stringify(perms), admin);
+}
+// Databases made before the shift sheet existed: reception and managers get the new permission once.
+if (!db.prepare("SELECT 1 FROM settings WHERE key = 'perm_shift'").get()) {
+  for (const g of db.prepare('SELECT id, name, permissions FROM user_groups WHERE is_admin = 0').all()) {
+    if (!['resepşn', 'menecer'].includes(g.name.toLocaleLowerCase('az'))) continue;
+    const perms = new Set(JSON.parse(g.permissions || '[]'));
+    perms.add('shift');
+    db.prepare('UPDATE user_groups SET permissions = ? WHERE id = ?')
+      .run(JSON.stringify(PERMISSIONS.filter((p) => perms.has(p))), g.id);
+  }
+  db.prepare("INSERT INTO settings(key, value) VALUES ('perm_shift', '1')").run();
+}
+// Databases made before the guest list existed: managers get it once (administrators have everything).
+if (!db.prepare("SELECT 1 FROM settings WHERE key = 'perm_guests'").get()) {
+  for (const g of db.prepare('SELECT id, name, permissions FROM user_groups WHERE is_admin = 0').all()) {
+    if (g.name.toLocaleLowerCase('az') !== 'menecer') continue;
+    const perms = new Set(JSON.parse(g.permissions || '[]'));
+    perms.add('guests');
+    db.prepare('UPDATE user_groups SET permissions = ? WHERE id = ?')
+      .run(JSON.stringify(PERMISSIONS.filter((p) => perms.has(p))), g.id);
+  }
+  db.prepare("INSERT INTO settings(key, value) VALUES ('perm_guests', '1')").run();
 }
 const adminGroupId = () => db.prepare('SELECT id FROM user_groups WHERE is_admin = 1 ORDER BY id LIMIT 1').get().id;
 // Accounts made before groups existed (and any left without one) become administrators.
@@ -282,20 +306,27 @@ function readCookie(req, name) {
   return null;
 }
 
-// ---- brute-force protection: 10 failed logins per address, then a 15-minute pause
+// ---- brute-force protection: 10 failed logins per address, or 20 per username from anywhere,
+// then a 15-minute pause for that address / that username.
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILURES = 10;
+const MAX_ACCOUNT_FAILURES = 20;
 const failures = new Map();
 
 // Behind the hosting proxy the real visitor address is the last X-Forwarded-For entry (added by the proxy).
-export function clientKey(req) {
-  const xff = req.headers['x-forwarded-for'];
+// Without a proxy anyone can send that header, so it is only read when TRUST_PROXY is set (the Dockerfile sets it).
+export function clientKey(req, env = process.env) {
+  const xff = env.TRUST_PROXY ? req.headers['x-forwarded-for'] : null;
   return xff ? xff.split(',').pop().trim() : req.socket.remoteAddress || 'unknown';
 }
 
+/** Key for counting failed logins to one account, whatever address they come from. */
+export const accountKey = (username) => `user:${fold(str(username, 40))}`;
+
 export function assertNotLocked(key) {
   const f = failures.get(key);
-  if (f && f.count >= MAX_FAILURES && f.resetAt > Date.now()) {
+  const max = key.startsWith('user:') ? MAX_ACCOUNT_FAILURES : MAX_FAILURES;
+  if (f && f.count >= max && f.resetAt > Date.now()) {
     throw new HttpError(429, 'Çox sayda yanlış cəhd. 15 dəqiqə sonra yenidən yoxlayın.', 'locked');
   }
 }

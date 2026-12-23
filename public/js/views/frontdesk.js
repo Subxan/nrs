@@ -1,6 +1,16 @@
 import { get } from '../api.js';
-import { esc, money, fmtLong, fmtShort, fmtStamp, guestsText, nightsText, empty, can } from '../ui.js';
+import { esc, money, fmtLong, fmtShort, fmtStamp, guestsText, nightsText, empty, can, nowStamp } from '../ui.js';
 import { checkIn, openCheckout, setHousekeeping, openReservationForm } from '../actions.js';
+import { checkoutStay } from '../stays.js';
+
+// Is the room ready for this arrival? (src/readiness.js)
+function readyBadge(x) {
+  if (!x) return '';
+  if (x.level === 'ready') return `<span class="badge st-available" title="Otaq təmizləndi, qonaq gözləyir">otaq hazırdır${x.waiting_minutes ? ` · ${x.waiting_minutes} dəq gözləyir` : ''}</span>`;
+  if (x.level === 'waiting') return `<span class="badge st-urgent" title="Təmizlik xidmətinə xəbər verilib">qonaq gözləyir${x.waiting_minutes ? ` · ${x.waiting_minutes} dəq` : ''} · otaq hazır deyil</span>`;
+  if (x.level === 'late') return '<span class="badge st-urgent" title="Giriş saatı keçib, otaq hələ təmizlənməyib">otaq təmizlənməyib — gecikir</span>';
+  return '<span class="badge st-dirty-soft" title="Giriş saatına qədər təmizlənməlidir">otaq hələ təmizlənməyib</span>';
+}
 
 export async function frontDesk(el, ctx) {
   const d = await get('/frontdesk');
@@ -34,7 +44,8 @@ export async function frontDesk(el, ctx) {
               <div class="grow">
                 <a href="#/reservations/${r.id}" class="name">${esc(r.guest_name)}</a>
                 <div class="meta">${guestsText(r)} nəf. · ${nightsText(r.nights)} · çıxış ${fmtShort(r.check_out)}
-                  ${r.check_in < d.today ? `<span class="badge st-no_show">gecikir — giriş ${fmtShort(r.check_in)} idi</span>` : ''}</div>
+                  ${r.check_in < d.today ? `<span class="badge st-no_show">gecikir — giriş ${fmtShort(r.check_in)} idi</span>` : ''}
+                  ${readyBadge(r.ready)}</div>
               </div>
               ${desk ? `<button class="btn small primary" data-checkin="${r.id}">Giriş et</button>` : ''}
             </li>`).join('')}</ul>` : empty('Bu gün üçün gələn qalmayıb')}
@@ -56,9 +67,9 @@ export async function frontDesk(el, ctx) {
       </div>
 
       <section class="card">
-        <header class="card-head"><h2>Oteldə olanlar</h2><span class="count">${d.inhouse.length}</span>
+        <header class="card-head"><h2>Oteldə olanlar</h2><span class="count">${d.inhouse.length + d.stays.length}</span>
           <span class="spacer"></span>${can('reservations.edit') ? '<button class="btn small" data-walkin>+ Rezervsiz qonaq</button>' : ''}</header>
-        ${d.inhouse.length ? `
+        ${d.inhouse.length || d.stays.length ? `
         <div class="table-wrap"><table class="table">
           <thead><tr><th>#</th><th>Ad Soyad</th><th class="num">Nəf.</th><th>Telefon</th><th>Giriş</th><th>Çıxış</th><th>Otaq</th><th class="num">Balans</th><th></th></tr></thead>
           <tbody>${d.inhouse.map((r, i) => `
@@ -72,6 +83,17 @@ export async function frontDesk(el, ctx) {
               <td><span class="room-chip small st-occupied">${esc(r.room_number)}</span></td>
               <td class="num ${r.due > 0 ? 'neg' : ''}">${money(r.due)}</td>
               <td class="actions">${desk ? `<button class="btn small" data-checkout="${r.id}">Çıxış et</button>` : ''}</td>
+            </tr>`).join('')}${d.stays.map((x, i) => `
+            <tr data-href="#/shift">
+              <td class="muted">${d.inhouse.length + i + 1}</td>
+              <td><strong>${esc(x.guest_name)}</strong> <span class="muted">· 12 saat</span></td>
+              <td class="num">${x.persons}</td>
+              <td>${esc(x.phone) || '<span class="muted">—</span>'}</td>
+              <td>${fmtStamp(x.started_at)}</td>
+              <td class="${x.due_at <= nowStamp() ? 'neg' : ''}">${fmtStamp(x.due_at)}</td>
+              <td><span class="room-chip small st-occupied">${esc(x.room_number)}</span></td>
+              <td class="num ${x.due > 0 ? 'neg' : ''}">${money(x.due)}</td>
+              <td class="actions">${desk ? `<button class="btn small" data-stay-out="${x.id}">Çıxış et</button>` : ''}</td>
             </tr>`).join('')}</tbody>
         </table></div>` : empty('Oteldə qonaq yoxdur')}
       </section>
@@ -92,6 +114,10 @@ export async function frontDesk(el, ctx) {
   el.querySelectorAll('[data-checkout]').forEach((b) => b.addEventListener('click', (e) => {
     e.stopPropagation();
     openCheckout(find(b.dataset.checkout));
+  }));
+  el.querySelectorAll('[data-stay-out]').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    checkoutStay(d.stays.find((x) => x.id === Number(b.dataset.stayOut)));
   }));
   el.querySelectorAll('[data-clean]').forEach((b) => b.addEventListener('click', () => setHousekeeping(b.dataset.clean, 'clean')));
   el.querySelector('[data-walkin]')?.addEventListener('click', () => openReservationForm());

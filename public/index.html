@@ -4,33 +4,41 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Otel idarəetməsi</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231e293b'/><text x='16' y='22' font-size='17' text-anchor='middle' fill='white' font-family='system-ui' font-weight='700'>H</text></svg>">
+  <link rel="icon" type="image/png" href="/img/favicon.png">
   <link rel="stylesheet" href="/css/styles.css">
-  <script>
-    // Apply the saved theme before the page draws (see js/theme.js).
-    (function () {
-      var t = localStorage.getItem('theme') || 'system';
-      var dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
-      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-    })();
-  </script>
+  <script src="/js/theme-boot.js"></script>
 </head>
 <body>
   <aside class="sidebar">
-    <div class="brand"><span class="brand-mark">H</span><span id="hotel-name">Otel</span></div>
+    <div class="brand"><img class="brand-mark" src="/img/logo.png" alt=""><span id="hotel-name">Otel</span></div>
     <nav>
-      <a href="#/" data-nav="/" data-perm="reservations.view">Resepşn</a>
-      <a href="#/map" data-nav="/map" data-perm="any">Otaq xəritəsi</a>
-      <a href="#/housekeeping" data-nav="/housekeeping" data-perm="housekeeping">Təmizlik</a>
-      <a href="#/reservations" data-nav="/reservations" data-perm="reservations.view">Rezervasiyalar</a>
-      <a href="#/money" data-nav="/money" data-perm="finance">Maliyyə</a>
-      <a href="#/settings" data-nav="/settings" data-perm="settings|rooms|admin">Ayarlar</a>
+      <div class="nav-group">Gündəlik</div>
+      <a href="#/dashboard" data-nav="/dashboard" data-perm="finance" data-icon="dashboard">İdarə paneli</a>
+      <a href="#/shift" data-nav="/shift" data-perm="shift|checkinout" data-icon="clock">Növbə</a>
+      <a href="#/" data-nav="/" data-perm="reservations.view" data-icon="bell">Resepşn</a>
+      <a href="#/map" data-nav="/map" data-perm="any" data-icon="rooms">Otaq xəritəsi</a>
+      <a href="#/housekeeping" data-nav="/housekeeping" data-perm="housekeeping" data-icon="broom">Təmizlik</a>
+      <div class="nav-group">İdarəetmə</div>
+      <a href="#/reservations" data-nav="/reservations" data-perm="reservations.view" data-icon="calendar">Rezervasiyalar</a>
+      <a href="#/guests" data-nav="/guests" data-perm="guests" data-icon="users">Qonaqlar</a>
+      <a href="#/money" data-nav="/money" data-perm="finance" data-icon="wallet">Maliyyə</a>
+      <a href="#/shift-report" data-nav="/shift-report" data-perm="finance" data-icon="chart">Növbə hesabatı</a>
+      <div class="nav-group">Sistem</div>
+      <a href="#/settings" data-nav="/settings" data-perm="settings|rooms|admin|finance" data-icon="settings">Ayarlar</a>
     </nav>
-    <button class="btn primary new-res" id="new-res" data-perm="reservations.edit">+ Yeni rezervasiya</button>
-    <div class="theme-switch" id="theme-switch" role="group" aria-label="Rəng rejimi"></div>
-    <div class="user-box" id="user-box" hidden>
-      <div class="who"><strong id="whoami"></strong><span id="whogroup"></span></div>
-      <div class="user-actions"><button class="logout" id="change-pass">Şifrəm</button><button class="logout" id="logout">Hesabdan çıx</button></div>
+    <div class="user-box" id="user-box">
+      <div class="user-menu" id="user-menu" hidden>
+        <div class="um-label">Rəng rejimi</div>
+        <div class="theme-switch" id="theme-switch" role="group" aria-label="Rəng rejimi"></div>
+        <div class="um-sep" data-account></div>
+        <button class="um-item" id="change-pass" data-account data-icon="key">Şifrəm</button>
+        <button class="um-item" id="logout" data-account data-icon="logout">Hesabdan çıx</button>
+      </div>
+      <button class="user-card" id="user-card" aria-haspopup="true" aria-expanded="false" aria-controls="user-menu">
+        <span class="avatar" id="avatar">?</span>
+        <span class="who"><strong id="whoami"></strong><span id="whogroup"></span></span>
+        <span class="uc-chevron" data-icon="chevron"></span>
+      </button>
     </div>
   </aside>
   <main id="view" class="content"></main>

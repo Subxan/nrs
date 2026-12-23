@@ -31,6 +31,31 @@ const TYPES = {
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
+// Sent with every response: no framing (clickjacking), no type guessing, scripts only from this site.
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'same-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; `
+    + "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
+};
+
+// A change (anything but GET) must come from this site's own pages, not from a form or script on another
+// site using the staff member's signed-in browser (CSRF). Browsers send Origin with such requests.
+function sameOrigin(req) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
+  const origin = req.headers.origin;
+  if (origin) {
+    let host;
+    try { host = new URL(origin).host; } catch { return false; }
+    const own = [req.headers.host, req.headers['x-forwarded-host']].filter(Boolean).flatMap((h) => String(h).split(',').map((x) => x.trim()));
+    return own.includes(host);
+  }
+  // No Origin: an old browser or a script on this computer (tests, curl). Browsers that say it is cross-site are refused.
+  return req.headers['sec-fetch-site'] !== 'cross-site';
+}
+
 async function serveStatic(res, pathname) {
   let rel;
   try { rel = decodeURIComponent(pathname); } catch { rel = '/'; }
@@ -48,8 +73,16 @@ async function serveStatic(res, pathname) {
 }
 
 http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
-  if (url.pathname.startsWith('/api/')) return handleApi(req, res, url);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+  let url;
+  try { url = new URL(req.url, 'http://localhost'); } catch { return res.writeHead(400, NO_STORE).end(); }
+  if (url.pathname.startsWith('/api/')) {
+    if (!sameOrigin(req)) {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...NO_STORE });
+      return res.end(JSON.stringify({ error: 'Sorğu başqa saytdan gəldiyi üçün rədd edildi', code: 'bad_origin' }));
+    }
+    return handleApi(req, res, url);
+  }
   if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405, NO_STORE).end();
   serveStatic(res, url.pathname);
 }).listen(PORT, HOST, () => {
