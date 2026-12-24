@@ -446,17 +446,23 @@ export function confirmDetails({ question = '', strong = '', who = null, tiles =
     </div>`;
 }
 
-/** A message with one button ("Aydındır"). `items` become a list under the message. Resolves when closed. */
-export function alertDialog(message, { title = 'Diqqət', subtitle = '', items = [], tone = 'warn', icon: ic = 'alert', ok = 'Aydındır' } = {}) {
-  return new Promise((resolve) => {
-    openModal({
-      title, subtitle, icon: ic, tone,
-      body: `<p class="confirm-text">${esc(message)}</p>
-        ${items.length ? `<ul class="missing-list">${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
-        <footer class="modal-foot"><button type="button" class="btn primary" data-close autofocus>${esc(ok)}</button></footer>`,
-      onClose: () => resolve(),
-    });
-  });
+let hideAlert = () => {};
+
+/**
+ * An alert at the top of the screen, over any open form: it does not block the page and goes away by itself
+ * (or with ×). Only one shows at a time. `items` are the names listed under the title.
+ */
+export function showAlert(title, items = [], ms = 6000) {
+  hideAlert();
+  const el = document.createElement('div');
+  el.className = 'top-alert';
+  el.setAttribute('role', 'alert');
+  el.innerHTML = `${icon('alert')}<div><strong>${esc(title)}</strong>${items.length ? `<span>${items.map(esc).join(', ')}</span>` : ''}</div>
+    <button type="button" class="top-alert-x" aria-label="Bağla">×</button>`;
+  const timer = setTimeout(() => hideAlert(), ms);
+  hideAlert = () => { clearTimeout(timer); el.remove(); hideAlert = () => {}; };
+  el.querySelector('button').onclick = () => hideAlert();
+  document.body.appendChild(el);
 }
 
 /** The label a person sees for a field: "Ad Soyad *" → "Ad Soyad". */
@@ -485,20 +491,19 @@ export function missingFields(form) {
 /** Wire a <form> inside a modal: checks required fields, shows server errors inline, disables the button while saving. */
 export function handleForm(form, submit) {
   const errorBox = form.querySelector('.form-error');
-  form.noValidate = true; // our own "Vacib sahələr boşdur" instead of the browser's bubble
+  form.noValidate = true; // our own alert (showAlert) instead of the browser's bubble
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const missing = missingFields(form);
     if (missing.length) {
-      await alertDialog(missing.length === 1 ? 'Bu sahəni doldurun:' : 'Bu sahələri doldurun:', {
-        title: 'Vacib sahələr boşdur', subtitle: 'Ulduzlu (*) sahələr mütləqdir', items: missing.map((m) => m.label),
-      });
+      showAlert(missing.length === 1 ? 'Bu sahəni doldurun' : 'Bu sahələri doldurun', missing.map((m) => m.label));
       const first = missing[0].el;
       const target = first.closest('.field')?.querySelector('.room-picker-btn, .date-field input[type=text]') || first;
       target.scrollIntoView({ block: 'center', behavior: 'smooth' });
       target.focus({ preventScroll: true });
       return;
     }
+    hideAlert();
     const btn = form.querySelector('button[type=submit], button:not([type])');
     if (errorBox) errorBox.hidden = true;
     btn && (btn.disabled = true);

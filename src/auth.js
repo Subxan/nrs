@@ -283,8 +283,19 @@ export function currentUser(req) {
                         FROM user_sessions s JOIN users u ON u.id = s.user_id JOIN user_groups g ON g.id = u.group_id
                         WHERE s.token_hash = ? AND s.expires_at > ?`).get(tokenHash(token), Date.now());
   if (!u) return null;
+  return withGroup(u);
+}
+
+function withGroup(u) {
   const g = shapeGroup({ ...u, id: u.group_id, name: u.group_name });
   return { id: u.id, username: u.username, group_id: g.id, group_name: g.name, is_admin: g.is_admin, permissions: g.permissions };
+}
+
+/** One person with their group's permissions as they are now, or null. */
+export function userForId(id) {
+  const u = db.prepare(`SELECT u.id, u.username, g.id AS group_id, g.name AS group_name, g.is_admin, g.permissions
+                        FROM users u JOIN user_groups g ON g.id = u.group_id WHERE u.id = ?`).get(id);
+  return u ? withGroup(u) : null;
 }
 
 export function destroySession(req) {
@@ -298,7 +309,7 @@ export function sessionCookie(req, token) {
   return `sid=${token || ''}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
 }
 
-function readCookie(req, name) {
+export function readCookie(req, name) {
   for (const part of (req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=');
     if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();

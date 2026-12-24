@@ -138,7 +138,7 @@ export function attachGuestPicker(form, { onPick } = {}) {
     if (form.id_document) form.id_document.value = g.id_document || form.id_document.value;
     if (form.email && !form.email.value) form.email.value = g.email || '';
     setPicked(g, auto);
-    // Filled from code (no input event): drop the "Vacib sahələr boşdur" red frame where there is a value now.
+    // Filled from code (no input event): drop the "required" red frame where there is a value now.
     form.querySelectorAll('.field.missing').forEach((fl) => {
       const x = fl.querySelector('input:not([type=hidden]), select, textarea');
       if (x && String(x.value).trim()) fl.classList.remove('missing');

@@ -49,12 +49,24 @@ export class RawFile {
   constructor({ mime, name, data }) { Object.assign(this, { mime, name, data }); }
 }
 
-const reception = (user) => can(user, 'checkinout') || can(user, 'reservations.edit') || can(user, 'guests');
+/** Who may add and see guest documents. */
+export const isReception = (user) => can(user, 'checkinout') || can(user, 'reservations.edit') || can(user, 'guests');
+
+/** A file sent as base64 → its bytes and kind; anything but a photo or PDF is refused. */
+export function decodeFile(data) {
+  if (typeof data !== 'string' || !data) throw new HttpError(400, 'Fayl göndərilməyib');
+  const buf = Buffer.from(data.replace(/^data:[^,]*,/, ''), 'base64');
+  if (!buf.length) throw new HttpError(400, 'Fayl boşdur');
+  if (buf.length > MAX_FILE) throw new HttpError(413, 'Fayl çox böyükdür (ən çox 8 MB)');
+  const kind = kindOf(buf);
+  if (!kind) throw new HttpError(400, 'Yalnız şəkil (JPG, PNG, WebP) və ya PDF yükləmək olar');
+  return { buf, kind };
+}
 
 export function registerFileRoutes({ route, forbidden, who }) {
   // body: { data: base64, name, reservation_id?, stay_id? }
   route('POST', '/api/guests/:id/files', 'any', ({ params, body, user }) => {
-    if (!reception(user)) throw forbidden();
+    if (!isReception(user)) throw forbidden();
     const guestId = int(params.id, 'id');
     if (!db.prepare('SELECT 1 FROM guests WHERE id = ?').get(guestId)) throw new HttpError(404, 'Qonaq tapılmadı');
     const reservationId = body.reservation_id ? int(body.reservation_id, 'Rezervasiya', { min: 1 }) : null;
@@ -65,12 +77,7 @@ export function registerFileRoutes({ route, forbidden, who }) {
     if (stayId && !db.prepare('SELECT 1 FROM stays WHERE id = ? AND guest_id = ?').get(stayId, guestId)) {
       throw new HttpError(400, 'Giriş bu qonağa aid deyil');
     }
-    if (typeof body.data !== 'string' || !body.data) throw new HttpError(400, 'Fayl göndərilməyib');
-    const buf = Buffer.from(body.data.replace(/^data:[^,]*,/, ''), 'base64');
-    if (!buf.length) throw new HttpError(400, 'Fayl boşdur');
-    if (buf.length > MAX_FILE) throw new HttpError(413, 'Fayl çox böyükdür (ən çox 8 MB)');
-    const kind = kindOf(buf);
-    if (!kind) throw new HttpError(400, 'Yalnız şəkil (JPG, PNG, WebP) və ya PDF yükləmək olar');
+    const { buf, kind } = decodeFile(body.data);
     const name = (str(body.name, 120) || 'sened').replace(/[\\/:*?"<>|\r\n]/g, '_');
     const stored = crypto.randomBytes(16).toString('hex') + kind.ext;
     fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -86,12 +93,12 @@ export function registerFileRoutes({ route, forbidden, who }) {
   });
 
   route('GET', '/api/guests/:id/files', 'any', ({ params, user }) => {
-    if (!reception(user)) throw forbidden();
+    if (!isReception(user)) throw forbidden();
     return filesOfGuest(int(params.id, 'id'));
   });
 
   route('GET', '/api/files/:id', 'any', ({ params, user }) => {
-    if (!reception(user)) throw forbidden();
+    if (!isReception(user)) throw forbidden();
     const f = db.prepare('SELECT * FROM guest_files WHERE id = ?').get(int(params.id, 'id'));
     if (!f) throw new HttpError(404, 'Fayl tapılmadı');
     let data;

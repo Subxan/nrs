@@ -4,49 +4,19 @@
 // - On the reservation page and the guest's page: the files, opened in a new tab; more can be added there.
 // Photos are shrunk in the browser (longest side 1800 px, JPEG) so a 5 MB camera photo becomes ~300 KB.
 import { get, post, del } from './api.js';
-import { esc, can, toast, confirmDialog, fmtDate } from './ui.js';
+import { esc, can, toast, confirmDialog, fmtDate, openModal } from './ui.js';
+import { prepareFile } from './photo.js';
+import { phoneButton, phoneState, startPhone } from './phone.js';
 import { icon } from './icons.js';
 
-const MAX_BYTES = 8 * 1024 * 1024;
 const ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf';
-
-const readAsDataUrl = (blob) => new Promise((resolve, reject) => {
-  const r = new FileReader();
-  r.onload = () => resolve(r.result);
-  r.onerror = () => reject(new Error('Faylı oxumaq olmadı'));
-  r.readAsDataURL(blob);
-});
-
-/** { name, data (data: URL), preview (data: URL or ''), pdf } ready to send. Throws with a message for reception. */
-export async function prepareFile(file) {
-  const pdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-  if (!pdf && !file.type.startsWith('image/')) throw new Error(`${file.name}: yalnız şəkil və ya PDF yükləmək olar`);
-  if (pdf) {
-    if (file.size > MAX_BYTES) throw new Error(`${file.name}: fayl çox böyükdür (ən çox 8 MB)`);
-    return { name: file.name, data: await readAsDataUrl(file), preview: '', pdf: true };
-  }
-  const src = await readAsDataUrl(file);
-  const img = await new Promise((resolve, reject) => {
-    const i = new Image();
-    i.onload = () => resolve(i);
-    i.onerror = () => reject(new Error(`${file.name}: şəkli açmaq olmadı`));
-    i.src = src;
-  });
-  const scale = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(img.naturalWidth * scale);
-  canvas.height = Math.round(img.naturalHeight * scale);
-  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-  const data = canvas.toDataURL('image/jpeg', 0.85);
-  const name = file.name.replace(/\.(png|webp|heic|heif|jpe?g)$/i, '') + '.jpg';
-  return { name: name === '.jpg' ? 'vesiqe.jpg' : name, data, preview: data, pdf: false };
-}
 
 export const uploadGuestFile = (guestId, f, link = {}) => post(`/guests/${guestId}/files`, { name: f.name, data: f.data, ...link });
 
 const pickButtons = () => `
   <label class="btn small file-btn">${icon('camera')} Şəkil çək<input type="file" accept="image/*" capture="environment" hidden data-file-in></label>
-  <label class="btn small file-btn">${icon('clip')} Fayl seç<input type="file" accept="${ACCEPT}" multiple hidden data-file-in></label>`;
+  <label class="btn small file-btn">${icon('clip')} Fayl seç<input type="file" accept="${ACCEPT}" multiple hidden data-file-in></label>
+  ${phoneButton()}`;
 
 // ------------------------------------------------------------------ in a form, before the guest is saved
 /** The "Vəsiqə şəkli" field for a stay / reservation form. */
@@ -54,6 +24,7 @@ export const fileField = () => `
   <div class="field span-2 file-field">
     <span>Vəsiqə şəkli / sənəd (istəyə görə)</span>
     <div class="file-row">${pickButtons()}<span class="muted small-note">şəkil və ya PDF</span></div>
+    ${phoneState()}
     <div class="file-list" data-pending></div>
   </div>`;
 
@@ -73,6 +44,14 @@ export function wireFileField(root) {
         <button type="button" class="icon-btn" data-rm="${i}" aria-label="Sil" title="Sil">×</button>
       </div>`).join('');
   };
+  let phone = null;
+  const fromPhone = (p) => { pending.push({ name: p.name, data: p.data, preview: p.data, pdf: false }); render(); };
+  root.querySelector('[data-phone]').addEventListener('click', async (e) => {
+    const button = e.currentTarget;
+    if (phone?.active) return;
+    button.disabled = true;
+    try { phone = await startPhone(root.querySelector('[data-phone-state]'), fromPhone); } finally { button.disabled = false; }
+  });
   root.querySelectorAll('[data-file-in]').forEach((input) => input.addEventListener('change', async () => {
     for (const file of input.files) {
       try { pending.push(await prepareFile(file)); } catch (e) { toast(e.message, 'error'); }
@@ -87,6 +66,7 @@ export function wireFileField(root) {
   return {
     get count() { return pending.length; },
     async upload(guestId, link = {}) {
+      await phone?.stop(); // a photo sent just before "Yadda saxla" is still taken
       if (!pending.length || !guestId) return;
       let failed = 0;
       for (const f of pending) {
@@ -132,12 +112,41 @@ export function wireFilesCard(root, { guestId, link = {}, onChange }) {
     input.value = '';
     if (added) { toast(added === 1 ? 'Sənəd əlavə edildi' : `${added} sənəd əlavə edildi`); onChange?.(); }
   }));
+  card.querySelector('[data-phone]').addEventListener('click', () => phoneDialog(guestId, link, onChange));
   card.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-del-file]');
     if (!b) return;
     const ok = await confirmDialog('Bu sənəd birdəfəlik silinəcək. Geri qaytarmaq olmayacaq.', { title: 'Sənədi sil', ok: 'Sil', danger: true, icon: 'trash' });
     if (!ok) return;
     try { await del(`/files/${b.dataset.delFile}`); toast('Sənəd silindi'); onChange?.(); } catch (err) { toast(err.message, 'error'); }
+  });
+}
+
+/** "Telefonla çək" on a page: each photo is saved to the guest as soon as it arrives. */
+function phoneDialog(guestId, link, onChange) {
+  let phone; let saving = Promise.resolve(); let added = 0;
+  openModal({
+    title: 'Telefonla çək', icon: 'camera', subtitle: 'Çəkilən şəkil dərhal qonağın sənədlərinə yazılır',
+    body: `${phoneState()}<div class="file-list" data-got></div>
+      <footer class="modal-foot"><button type="button" class="btn primary" data-close>Bitdi</button></footer>`,
+    async onMount(el, close) {
+      const save = (p) => {
+        saving = saving.then(async () => {
+          try {
+            await uploadGuestFile(guestId, p, link);
+            added++;
+            el.querySelector('[data-got]').insertAdjacentHTML('beforeend', `<div class="file-chip"><img class="file-thumb" src="${p.data}" alt=""><span class="file-name">${icon('check')} yazıldı</span></div>`);
+          } catch (e) { toast(e.message, 'error'); }
+        });
+      };
+      phone = await startPhone(el.querySelector('[data-phone-state]'), save);
+      if (!phone) close();
+    },
+    async onClose() {
+      await phone?.stop();
+      await saving;
+      if (added) { toast(added === 1 ? 'Sənəd əlavə edildi' : `${added} sənəd əlavə edildi`); onChange?.(); }
+    },
   });
 }
 

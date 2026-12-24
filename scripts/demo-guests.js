@@ -17,6 +17,7 @@ if (process.env.NODE_ENV === 'production' || dbPath.startsWith('/data') || !dbPa
 const { db, tx } = await import('../src/db.js');
 await import('../src/shifts.js'); // stays table, then the guest tables
 const { phoneKey, docKey } = await import('../src/guests.js');
+const { foldText } = await import('../src/util.js');
 
 const DEMO = 'demo';
 
@@ -63,8 +64,8 @@ let seed = 7;
 const rnd = (n) => { seed = (seed * 9301 + 49297) % 233280; return Math.floor((seed / 233280) * n); };
 
 tx(() => {
-  const addGuest = db.prepare(`INSERT INTO guests(name, phone, phone_key, id_document, doc_key, regular, blacklisted, blacklist_reason, notes, created_at, created_by, updated_at, updated_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const addGuest = db.prepare(`INSERT INTO guests(name, name_key, phone, phone_key, id_document, doc_key, regular, blacklisted, blacklist_reason, notes, created_at, created_by, updated_at, updated_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const addStay = db.prepare(`INSERT INTO stays(shift_id, room_id, guest_name, phone, regular, persons, started_at, due_at, ended_at, price, status, notes, created_by, created_at, guest_id, ended_by)
     VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'out', '', ?, ?, ?, ?)`);
   const addPay = db.prepare(`INSERT INTO transactions(type, category, description, amount, method, date, created_by, created_at, stay_id)
@@ -72,7 +73,7 @@ tx(() => {
   let stays = 0;
   for (const [name, phone, doc, visits, regular, notes, black] of GUESTS) {
     const start = new Date(2026, 9, 1 + rnd(20), 9 + rnd(12), rnd(4) * 15); // first visit in October
-    const { lastInsertRowid } = addGuest.run(name, phone, phoneKey(phone), doc, docKey(doc), regular, black ? 1 : 0, black || '', notes,
+    const { lastInsertRowid } = addGuest.run(name, foldText(name), phone, phoneKey(phone), doc, docKey(doc), regular, black ? 1 : 0, black || '', notes,
       stamp(start), DEMO, black ? stamp(start) : null, black ? 'admin' : '');
     const gid = Number(lastInsertRowid);
     const at = new Date(start);

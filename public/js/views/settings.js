@@ -1,5 +1,5 @@
 import { get, put, post, del } from '../api.js';
-import { esc, money, toCents, fromCents, settings, can, openModal, confirmDialog, handleForm, toast, HK, currencySign } from '../ui.js';
+import { esc, money, toCents, fromCents, settings, can, openModal, confirmDialog, handleForm, toast, HK, currencySign, fmtStamp, personName } from '../ui.js';
 import { icon } from '../icons.js';
 import { changed } from '../actions.js';
 import { loadSettings } from '../app.js';
@@ -50,7 +50,9 @@ function hotelTab(el) {
         <div class="form-error" hidden></div>
         <div class="btn-row"><button type="submit" class="btn primary">Yadda saxla</button></div>
       </form>
-    </section>`;
+    </section>
+    ${can('admin') ? '<section class="card narrow" data-backup></section>' : ''}`;
+  if (can('admin')) backupCard(el.querySelector('[data-backup]'));
   const hotelForm = el.querySelector('[data-hotel]');
   handleForm(hotelForm, async (v) => {
     const f = hotelForm;
@@ -62,6 +64,25 @@ function hotelTab(el) {
     toast('Ayarlar saxlanıldı');
     changed();
   });
+}
+
+const sizeText = (b) => (b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} KB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0).replace('.', ',')} MB`);
+async function backupCard(box) {
+  const show = async () => {
+    let b;
+    try { b = await get('/backup/info'); } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+    box.innerHTML = `
+      <header class="card-head"><h2>Ehtiyat nüsxə</h2></header>
+      <p>Bütün məlumat bir faylda: baza (${sizeText(b.db_bytes)}) və qonaqların sənədləri (${b.files} fayl${b.files ? `, ${sizeText(b.files_bytes)}` : ''}).</p>
+      <p class="muted">${b.last_at ? `Son dəfə: ${fmtStamp(b.last_at)}${b.last_by ? ` · ${esc(personName(b.last_by))}` : ''}` : 'Hələ heç vaxt yüklənməyib.'}
+        Hostinq özü nüsxə saxlamır, həftədə bir dəfə yükləyin. Faylda qonaqların şəxsi məlumatı var: heç kimə göndərməyin.</p>
+      <div class="btn-row"><a class="btn primary" href="/api/backup" download data-go>${icon('download')} Bazanı yüklə</a></div>`;
+    box.querySelector('[data-go]').addEventListener('click', () => {
+      toast('Ehtiyat nüsxə hazırlanır, yükləmə indi başlayacaq');
+      setTimeout(() => box.isConnected && show(), 6000);
+    });
+  };
+  await show();
 }
 
 async function roomsTab(el, ctx) {

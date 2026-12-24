@@ -32,6 +32,22 @@ export function addDays(s, n) {
 export const nightsBetween = (a, b) =>
   Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000);
 
+/**
+ * Text for searching: "Şəhla", "ŞƏHLA", "şəhla" and "sehla" all become "sehla". SQLite's LIKE and lower() only
+ * know A–Z, so names are compared in this form.
+ */
+export const foldText = (s) => String(s ?? '').toLocaleLowerCase('az')
+  .replace(/ə/g, 'e').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ğ/g, 'g')
+  .replace(/\s+/g, ' ').trim();
+
+/** Rows fetched with LIMIT n + 1: keeps n and marks the list as cut when there were more. */
+export function limited(rows, n) {
+  if (rows.length <= n) return rows;
+  const out = rows.slice(0, n);
+  out.truncated = true;
+  return out;
+}
+
 // ---- input validation ----
 export const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
 

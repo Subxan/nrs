@@ -52,7 +52,7 @@ const readPay = (v) => ({ cash: cents(v.cash, 'Nağd'), pos: cents(v.pos, 'POS')
 /** Runs a request; a "dirty room" / "already booked" answer asks once and repeats it with force. */
 // A save the server refused with a question (dirty or reserved room, blacklisted guest): ask, then resend
 // with the matching override. Each question is asked once.
-async function withForce(send) {
+async function withForce(send, question = 'Yenə də yerləşdirilsin?', yes = 'Yenə də yerləşdir') {
   const o = {};
   for (;;) {
     try { return await send(o); } catch (e) {
@@ -60,7 +60,7 @@ async function withForce(send) {
         if (!(await confirmBlacklisted(e))) return null;
         o.force_blacklist = true;
       } else if ((e.code === 'room_dirty' || e.code === 'room_reserved') && !o.force) {
-        const ok = await confirmDialog(`${e.message} Yenə də yerləşdirilsin?`, { title: 'Diqqət', icon: 'alert', tone: 'warn', ok: 'Yenə də yerləşdir' });
+        const ok = await confirmDialog(`${e.message} ${question}`, { title: 'Diqqət', icon: 'alert', tone: 'warn', ok: yes });
         if (!ok) return null;
         o.force = true;
       } else throw e;
@@ -228,7 +228,9 @@ export function openStayExtend(stay, roomRate) {
       f.price.addEventListener('input', () => { f.cash.value = f.price.value; });
       handleForm(f, async (v) => {
         if (!(hours >= 1)) throw new Error('Neçə saat uzadılacağını seçin');
-        const r = await post(`/stays/${stay.id}/extend`, { hours, price: cents(v.price, 'Qiymət'), ...readPay(v) });
+        const payload = { hours, price: cents(v.price, 'Qiymət'), ...readPay(v) };
+        const r = await withForce((o) => post(`/stays/${stay.id}/extend`, { ...payload, ...o }), 'Yenə də uzadılsın?', 'Yenə də uzat');
+        if (!r) return;
         close();
         toast(`Qalma ${hours} saat uzadıldı — çıxış ${fmtStamp(r.due_at)}`);
         changed();
@@ -299,7 +301,8 @@ export function editStay(stay) {
       </form>`,
     onMount(el, close) {
       handleForm(el.querySelector('form'), async (v) => {
-        await put(`/stays/${stay.id}`, { ...v, price: cents(v.price, 'Qiymət') });
+        const saved = await withForce((o) => put(`/stays/${stay.id}`, { ...v, price: cents(v.price, 'Qiymət'), ...o }));
+        if (!saved) return;
         close();
         toast('Yadda saxlanıldı');
         changed();
@@ -309,6 +312,9 @@ export function editStay(stay) {
 }
 
 // ------------------------------------------------------------------ one stay: everything written on it
+const STAY_CHANGE = { price: 'qiymət', due_at: 'çıxış vaxtı', guest_name: 'ad', phone: 'telefon', persons: 'nəfər', notes: 'qeyd' };
+const stayChangeValue = (field, v) => (v === '' ? '<span class="muted">boş</span>'
+  : field === 'price' ? money(Number(v)) : field === 'due_at' ? fmtStamp(v) : esc(v));
 const METHOD_NAME = { cash: 'nağd', card: 'POS', transfer: 'köçürmə' };
 /**
  * What the guest paid and ordered during a 12-hour stay: room payments and restaurant orders, each with the
@@ -347,6 +353,9 @@ export async function openStayDetails(stayId) {
       ${table(orders, 'Bu qonaq heç nə sifariş etməyib.')}
       <h4>${icon('door')} Otaq ödənişləri</h4>
       ${table(room, 'Otaq üçün ödəniş yazılmayıb.')}
+      ${s.changes?.length ? `<h4>${icon('clock')} Dəyişikliklər</h4><ul class="change-list">${s.changes.map((c) => `
+        <li><span class="muted">${fmtStamp(c.at)}</span> <strong>${esc(personName(c.by) || '—')}</strong>
+          ${STAY_CHANGE[c.field] || esc(c.field)}: ${stayChangeValue(c.field, c.old_value)} → ${stayChangeValue(c.field, c.new_value)}</li>`).join('')}</ul>` : ''}
       ${s.notes ? `<p class="hint">${icon('info')} ${esc(s.notes)}</p>` : ''}
       <footer class="modal-foot">
         ${s.shift_id && !location.hash.startsWith('#/shift') ? `<a class="btn" href="#/shift/${s.shift_id}" data-close>Növbəyə bax</a>` : ''}

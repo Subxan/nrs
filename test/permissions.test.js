@@ -72,6 +72,7 @@ test('first account is an administrator and the default groups exist', async () 
 test('receptionist: reservations, check-in and guest payments, but no finance or accounts', async () => {
   const rena = users.Rena.api;
   const room = (await rena.get('/rooms')).data[0];
+  assert.equal((await rena.post('/shift/open', { opening_cash: 0 })).status, 200); // money needs an open shift
   const res = await rena.post('/reservations', {
     guest_name: 'Guest One', room_id: room.id, check_in: today(), check_out: tomorrow(), deposit: 1000, deposit_method: 'cash',
   });

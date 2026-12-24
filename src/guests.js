@@ -8,7 +8,7 @@
 // Who did what: reservations keep created_by, checked_in_by (+ the shift), checked_out_by, status_by;
 // 12-hour stays keep created_by (already) and ended_by.
 import { db, tx } from './db.js';
-import { HttpError, nowStamp, str, int } from './util.js';
+import { HttpError, nowStamp, str, int, foldText, limited } from './util.js';
 import { can } from './auth.js';
 import { filesOfGuest } from './files.js';
 
@@ -40,6 +40,14 @@ const addCols = (table, cols) => {
   const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
   for (const [name, def] of cols) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
 };
+// name_key: the name as it is searched (see foldText); filled for guests recorded before it existed.
+addCols('guests', [['name_key', "TEXT NOT NULL DEFAULT ''"]]);
+db.exec('CREATE INDEX IF NOT EXISTS idx_guests_name ON guests(name_key)');
+const unkeyed = db.prepare(`SELECT id, name FROM guests WHERE name_key = '' AND name != ''`).all();
+if (unkeyed.length) tx(() => {
+  const set = db.prepare('UPDATE guests SET name_key = ? WHERE id = ?');
+  for (const g of unkeyed) set.run(foldText(g.name), g.id);
+});
 addCols('stays', [['guest_id', 'INTEGER REFERENCES guests(id)'], ['ended_by', "TEXT NOT NULL DEFAULT ''"]]);
 addCols('reservations', [
   ['guest_id', 'INTEGER REFERENCES guests(id)'],
@@ -75,7 +83,7 @@ function findGuest({ phone, id_document, name }) {
   }
   if (dk.length < 5 && pk.length < 7 && nameKey(name)) {
     // SQLite's lower() doesn't know Azerbaijani letters, so names are compared here.
-    return db.prepare(`SELECT * FROM guests WHERE phone_key = '' AND doc_key = '' ORDER BY id`).all()
+    return db.prepare(`SELECT * FROM guests WHERE name_key = ? AND phone_key = '' AND doc_key = '' ORDER BY id`).all(foldText(name))
       .find((g) => nameKey(g.name) === nameKey(name)) || null;
   }
   return null;
@@ -90,8 +98,8 @@ export function resolveGuest({ guest_id, name, phone = '', id_document = '', ema
   let g = guest_id ? db.prepare('SELECT * FROM guests WHERE id = ?').get(int(guest_id, 'Qonaq', { min: 1 })) : null;
   if (!g) g = findGuest({ phone, id_document, name });
   if (!g) {
-    const { lastInsertRowid } = db.prepare(`INSERT INTO guests(name, phone, phone_key, id_document, doc_key, email, regular, created_at, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(name, phone, phoneKey(phone), id_document, docKey(id_document), email, regular ? 1 : 0, nowStamp(), by);
+    const { lastInsertRowid } = db.prepare(`INSERT INTO guests(name, name_key, phone, phone_key, id_document, doc_key, email, regular, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(name, foldText(name), phone, phoneKey(phone), id_document, docKey(id_document), email, regular ? 1 : 0, nowStamp(), by);
     return Number(lastInsertRowid);
   }
   const fill = {
@@ -180,22 +188,25 @@ const guestInput = (b, ex) => {
   };
 };
 
+const MAX_LIST = 2000;
 export function registerGuestRoutes({ route, forbidden, who }) {
   // Reception's search while filling in a stay or reservation: at least 2 characters, at most 8 guests.
   route('GET', '/api/guests/lookup', 'any', ({ query, user }) => {
     if (!can(user, 'checkinout') && !can(user, 'reservations.edit')) throw forbidden();
     const q = str(query.q, 60);
     if (q.length < 2) return [];
-    const like = `%${q}%`;
+    const name = foldText(q);
     const pk = phonePart(q);
     const dk = docKey(q);
     return db.prepare(`
       SELECT g.id, g.name, g.phone, g.id_document, g.email, g.regular, g.blacklisted, g.blacklist_reason, g.notes,
              ${VISITS} AS visits, ${LAST} AS last_visit
-      FROM guests g
-      WHERE g.name LIKE ? OR (? != '' AND length(?) >= 3 AND g.phone_key LIKE ?) OR (? != '' AND length(?) >= 3 AND g.doc_key LIKE ?)
+      FROM (SELECT * FROM guests
+        WHERE (? != '' AND instr(name_key, ?) > 0) OR (length(?) >= 3 AND phone_key LIKE ?) OR (length(?) >= 3 AND doc_key LIKE ?)
+        -- a common word matches thousands: visits are counted only for the 60 likeliest
+        ORDER BY blacklisted DESC, regular DESC, instr(name_key, ?) = 1 DESC, id DESC LIMIT 60) g
       ORDER BY g.blacklisted DESC, g.regular DESC, visits DESC, last_visit DESC LIMIT 8`)
-      .all(like, pk, pk, `%${pk}%`, dk, dk, `%${dk}%`)
+      .all(name, name, pk, `%${pk}%`, dk, `%${dk}%`, name)
       // older callers read guest_name
       .map((g) => ({ ...g, guest_name: g.name }));
   });
@@ -206,13 +217,21 @@ export function registerGuestRoutes({ route, forbidden, who }) {
     const params = [];
     const q = str(query.q, 60);
     if (q) {
-      where.push('(g.name LIKE ? OR g.phone LIKE ? OR g.id_document LIKE ? OR (? != \'\' AND g.phone_key LIKE ?))');
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, phonePart(q), `%${phonePart(q)}%`);
+      where.push('(instr(g.name_key, ?) > 0 OR g.phone LIKE ? OR g.id_document LIKE ? OR (? != \'\' AND g.phone_key LIKE ?))');
+      params.push(foldText(q), `%${q}%`, `%${q}%`, phonePart(q), `%${phonePart(q)}%`);
     }
     if (query.filter === 'regular') where.push('g.regular = 1');
     if (query.filter === 'blacklisted') where.push('g.blacklisted = 1');
-    return db.prepare(`SELECT g.*, ${VISITS} AS visits, ${LAST} AS last_visit, ${SPENT} AS spent
-      FROM guests g WHERE ${where.join(' AND ')} ORDER BY last_visit DESC, g.id DESC LIMIT 2000`).all(...params);
+    // Visits are counted once for everybody; what each guest spent only for the rows shown.
+    const rows = db.prepare(`
+      WITH sv AS (SELECT guest_id, COUNT(*) AS n, MAX(started_at) AS last FROM stays WHERE status != 'void' GROUP BY guest_id),
+           rv AS (SELECT guest_id, COUNT(*) AS n, MAX(check_in) AS last FROM reservations WHERE status IN ('checked_in','checked_out') GROUP BY guest_id)
+      SELECT g.*, ${SPENT} AS spent FROM (
+        SELECT g.*, COALESCE(sv.n, 0) + COALESCE(rv.n, 0) AS visits, MAX(COALESCE(sv.last, ''), COALESCE(rv.last, '')) AS last_visit
+        FROM guests g LEFT JOIN sv ON sv.guest_id = g.id LEFT JOIN rv ON rv.guest_id = g.id
+        WHERE ${where.join(' AND ')} ORDER BY last_visit DESC, g.id DESC LIMIT ${MAX_LIST + 1}) g
+      ORDER BY g.last_visit DESC, g.id DESC`).all(...params);
+    return limited(rows, MAX_LIST);
   });
 
   route('GET', '/api/guests/:id', 'guests', ({ params }) => {
@@ -237,9 +256,9 @@ export function registerGuestRoutes({ route, forbidden, who }) {
     const ex = db.prepare('SELECT * FROM guests WHERE id = ?').get(int(params.id, 'id'));
     if (!ex) throw new HttpError(404, 'Qonaq tapılmadı');
     const d = guestInput(body, ex);
-    db.prepare(`UPDATE guests SET name = ?, phone = ?, phone_key = ?, id_document = ?, doc_key = ?, email = ?, notes = ?, regular = ?,
+    db.prepare(`UPDATE guests SET name = ?, name_key = ?, phone = ?, phone_key = ?, id_document = ?, doc_key = ?, email = ?, notes = ?, regular = ?,
       blacklisted = ?, blacklist_reason = ?, updated_at = ?, updated_by = ? WHERE id = ?`)
-      .run(d.name, d.phone, phoneKey(d.phone), d.id_document, docKey(d.id_document), d.email, d.notes, d.regular,
+      .run(d.name, foldText(d.name), d.phone, phoneKey(d.phone), d.id_document, docKey(d.id_document), d.email, d.notes, d.regular,
         d.blacklisted, d.blacklist_reason, nowStamp(), who(user), ex.id);
     // The DM mark on stays follows the guest (the shift sheet shows it per row).
     db.prepare('UPDATE stays SET regular = ? WHERE guest_id = ?').run(d.regular, ex.id);

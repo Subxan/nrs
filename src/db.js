@@ -8,7 +8,9 @@ fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 export const DATA_DIR = path.dirname(DB_PATH);
 
 export const db = new DatabaseSync(DB_PATH);
-db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+// busy_timeout: when another process (a command-line script, the old version during a deploy) is writing,
+// wait up to 5 seconds instead of failing at once.
+db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 
 // All money is stored as integer cents (qəpik) to avoid rounding errors.
 db.exec(`

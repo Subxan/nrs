@@ -924,13 +924,21 @@ th[title] { cursor: help; text-decoration: underline dotted var(--line-strong); 
 .alert.warn > .ico { color: var(--dirty-ink); width: 18px; height: 18px; flex-shrink: 0; margin-top: 1px; }
 .alert.warn div > div { margin-top: 2px; }
 
-/* ---- required fields left empty: red frame + the "Vacib sahələr boşdur" list */
+/* ---- required fields left empty: red frame + the alert at the top (showAlert) */
 .field.missing > span { color: var(--neg); }
 .field.missing input, .field.missing select, .field.missing textarea,
 .field.missing .room-picker-btn, .field.missing .date-field { border-color: var(--neg) !important; box-shadow: 0 0 0 3px var(--err-soft); }
 .field.missing .date-field input { border-color: var(--neg) !important; }
-.missing-list { margin: -6px 0 16px; padding: 0; list-style: none; display: grid; gap: 6px; }
-.missing-list li { padding: 8px 12px; border-radius: 8px; background: var(--err-soft); color: var(--neg); font-weight: 600; border-left: 3px solid var(--neg); }
+.top-alert { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 1100; width: max-content; max-width: min(520px, calc(100vw - 24px));
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: var(--err-soft); color: var(--ink);
+  border: 1px solid var(--neg); box-shadow: 0 12px 32px rgba(0, 0, 0, .35); animation: top-alert .18s ease; }
+.top-alert > svg { width: 22px; height: 22px; flex-shrink: 0; color: var(--neg); }
+.top-alert strong, .top-alert span { display: block; }
+.top-alert span { margin-top: 2px; color: var(--neg); font-weight: 600; }
+.top-alert-x { margin-left: 6px; width: 32px; height: 32px; flex-shrink: 0; border: 0; border-radius: 8px; background: none; color: var(--ink-2); font-size: 20px; line-height: 1; cursor: pointer; }
+.top-alert-x:hover { background: var(--line-2); }
+@keyframes top-alert { from { opacity: 0; transform: translate(-50%, -10px); } }
+@media print { .top-alert { display: none; } }
 .gsig-auto { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 13px; color: var(--muted); }
 .gsig-auto svg { width: 15px; height: 15px; color: var(--pos, #16a34a); }
 button.link { background: none; border: 0; padding: 0; color: var(--accent, #2563eb); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; }
@@ -998,3 +1006,18 @@ td.clickable:hover { color: var(--accent); }
 .inroom.soon .inroom-left { color: var(--warn-ink); }
 .inroom.late .inroom-left { color: var(--neg); }
 .inroom-foot .spacer { flex: 1; }
+
+/* ---- "Telefonla çək" (see js/phone.js) */
+.phone-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 8px; padding: 9px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); font-size: 13px; }
+.phone-state[hidden] { display: none; }
+.phone-state .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dirty); flex: none; }
+.phone-state.on .dot { background: var(--pos); animation: phone-pulse 1.4s ease-in-out infinite; }
+.phone-state .ps-text { flex: 1 1 200px; color: var(--ink); }
+@keyframes phone-pulse { 50% { opacity: .35; } }
+.qr-box { display: grid; justify-items: center; gap: 14px; text-align: center; }
+.qr-box .qr { width: min(260px, 70vw); aspect-ratio: 1; border-radius: 12px; overflow: hidden; background: #fff; }
+.qr-box .qr svg { display: block; width: 100%; height: 100%; }
+.qr-box p { margin: 0; line-height: 1.5; }
+.qr-box .alert.warn { text-align: left; }
+/* On a phone itself "Şəkil çək" already opens the camera. */
+@media (pointer: coarse) and (max-width: 700px) { [data-phone] { display: none; } }

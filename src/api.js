@@ -1,7 +1,7 @@
 import { db, tx, getSettings, setSetting } from './db.js';
 import {
   HttpError, today, nowStamp, addDays, nightsBetween,
-  str, int, date, oneOf,
+  str, int, date, oneOf, foldText, limited,
 } from './util.js';
 import {
   authEnabled, checkLogin, createSession, currentUser, destroySession, sessionCookie,
@@ -13,6 +13,9 @@ import { resolveGuest, assertNotBlacklisted, registerGuestRoutes, autoRegular } 
 import { registerStaffRoutes } from './staff.js';
 import { readinessAlerts, readinessText, checkinTime } from './readiness.js';
 import { registerFileRoutes, filesOfReservation, RawFile, MAX_FILE } from './files.js';
+import { registerPhoneRoutes, handlePhone } from './phone.js';
+import { registerBackupRoutes, Download } from './backup.js';
+import { replay, remember } from './idempotency.js';
 import { registerShiftRoutes, currentShiftId, activeStays, roomOccupant, addHours, hourRate, assertOnDuty, ROOM } from './shifts.js';
 
 // ---------------------------------------------------------------- router
@@ -48,6 +51,7 @@ export async function handleApi(req, res, url) {
   };
   try {
     if (url.pathname.startsWith('/api/auth/')) return await handleAuth(req, res, url, send);
+    if (url.pathname.startsWith('/api/phone/device/')) return await handlePhone(req, res, url, send, readJson);
     const user = currentUser(req);
     if (!user && authEnabled()) throw new HttpError(401, 'Daxil olmaq lazımdır', 'unauthorized');
     let found = null;
@@ -62,7 +66,13 @@ export async function handleApi(req, res, url) {
     const max = url.pathname.endsWith('/files') ? Math.ceil(MAX_FILE * 1.4) + 4096 : 1e6;
     const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req, max) : {};
     const query = Object.fromEntries(url.searchParams);
+    // The same form sent twice (a lost connection, then "Yadda saxla" again) is written once.
+    const key = req.method === 'POST' ? req.headers['idempotency-key'] : null;
+    const done = key && replay(key, user, url.pathname);
+    if (done) return send(200, done);
     const result = await found.r.handler({ params: found.params, query, body, user });
+    if (key) remember(key, user, url.pathname, result ?? { ok: true });
+    if (result instanceof Download) return await result.sendTo(res);
     if (result instanceof RawFile) {
       res.writeHead(200, {
         'Content-Type': result.mime, 'Content-Length': result.data.length, 'Cache-Control': 'no-store',
@@ -73,7 +83,11 @@ export async function handleApi(req, res, url) {
     send(200, result ?? { ok: true });
   } catch (e) {
     if (e instanceof HttpError) send(e.status, { error: e.message, code: e.code });
-    else { console.error(e); send(500, { error: 'Serverdə xəta baş verdi' }); }
+    else {
+      console.error(e);
+      if (res.headersSent) res.destroy(); // a download cut half-way: let the browser see it failed
+      else send(500, { error: 'Serverdə xəta baş verdi' });
+    }
   }
 }
 
@@ -126,15 +140,22 @@ async function handleAuth(req, res, url, send) {
 
 function readJson(req, max = 1e6) {
   return new Promise((resolve, reject) => {
-    let data = '';
+    // Collected as bytes: a letter like "ə" is two bytes and may arrive split between two pieces.
+    let chunks = [];
+    let size = 0;
     req.on('data', (c) => {
-      data += c;
-      if (data.length > max) { reject(new HttpError(413, 'Sorğu çox böyükdür')); req.destroy(); }
+      size += c.length;
+      if (size <= max) return chunks.push(c);
+      // Too large: answer 413 and ignore the rest; someone who keeps sending is cut off.
+      chunks = [];
+      reject(new HttpError(413, 'Sorğu çox böyükdür'));
+      if (size > max + 32e6) req.destroy();
     });
     req.on('end', () => {
-      if (!data) return resolve({});
+      if (size > max) return;
+      if (!size) return resolve({});
       let parsed;
-      try { parsed = JSON.parse(data); } catch { return reject(new HttpError(400, 'Yanlış məlumat formatı')); }
+      try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return reject(new HttpError(400, 'Yanlış məlumat formatı')); }
       // Handlers read fields off an object: null, a list or a bare value is a bad request, not a server error.
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return reject(new HttpError(400, 'Yanlış məlumat formatı'));
       resolve(parsed);
@@ -266,7 +287,11 @@ route('DELETE', '/api/rooms/:id', 'rooms', ({ params }) => {
   const id = int(params.id, 'id');
   roomById(id);
   const n = db.prepare('SELECT COUNT(*) AS n FROM reservations WHERE room_id = ?').get(id).n;
-  if (n > 0) throw new HttpError(409, `Bu otağın ${n} rezervasiyası var, ona görə silinə bilməz. Əvəzində "xidmətdən kənar" kimi qeyd edin.`);
+  const stays = db.prepare('SELECT COUNT(*) AS n FROM stays WHERE room_id = ?').get(id).n;
+  if (n + stays > 0) {
+    const what = [n && `${n} rezervasiyası`, stays && `${stays} girişi (12 saatlıq)`].filter(Boolean).join(' və ');
+    throw new HttpError(409, `Bu otağın ${what} var, ona görə silinə bilməz. Əvəzində "xidmətdən kənar" kimi qeyd edin.`);
+  }
   db.prepare('DELETE FROM rooms WHERE id = ?').run(id);
 });
 
@@ -278,6 +303,7 @@ route('POST', '/api/rooms/:id/housekeeping', 'housekeeping', ({ params, body }) 
 });
 
 // ---------------------------------------------------------------- reservations
+db.function('fold', { deterministic: true }, foldText);
 const RES_SELECT = `
   SELECT r.*, rm.number AS room_number, rm.type AS room_type, rm.floor AS room_floor,
     (SELECT regular FROM guests g WHERE g.id = r.guest_id) AS regular,
@@ -300,14 +326,6 @@ function decorate(r) {
 
 function listReservations(where = '1=1', params = [], order = 'r.check_in, CAST(rm.number AS INTEGER)', limit = 1000) {
   return limited(db.prepare(`${RES_SELECT} WHERE ${where} ORDER BY ${order} LIMIT ${limit + 1}`).all(...params).map(decorate), limit);
-}
-
-/** Rows fetched with LIMIT n + 1: keeps n and marks the list as cut when there were more. */
-export function limited(rows, n) {
-  if (rows.length <= n) return rows;
-  const out = rows.slice(0, n);
-  out.truncated = true;
-  return out;
 }
 
 function getReservation(id) {
@@ -449,8 +467,8 @@ route('GET', '/api/reservations', 'reservations.view', ({ query }) => {
   }
   if (query.q) {
     const q = `%${query.q.trim()}%`;
-    where.push('(r.guest_name LIKE ? OR r.phone LIKE ? OR r.email LIKE ? OR r.id_document LIKE ? OR rm.number = ? OR CAST(r.id AS TEXT) = ?)');
-    params.push(q, q, q, q, query.q.trim(), query.q.trim().replace(/^#/, ''));
+    where.push('(instr(fold(r.guest_name), ?) > 0 OR r.phone LIKE ? OR r.email LIKE ? OR r.id_document LIKE ? OR rm.number = ? OR CAST(r.id AS TEXT) = ?)');
+    params.push(foldText(query.q), q, q, q, query.q.trim(), query.q.trim().replace(/^#/, ''));
   }
   if (query.from) { where.push('r.check_out > ?'); params.push(date(query.from, 'from')); }
   if (query.to) { where.push('r.check_in <= ?'); params.push(date(query.to, 'to')); }
@@ -512,6 +530,7 @@ route('PUT', '/api/reservations/:id', 'reservations.edit', ({ params, body, user
   const sameGuest = ex.guest_id && !body.guest_id && d.guest_name === ex.guest_name && d.phone === ex.phone && d.id_document === ex.id_document;
   const guest_id = sameGuest ? ex.guest_id
     : resolveGuest({ guest_id: body.guest_id, name: d.guest_name, phone: d.phone, id_document: d.id_document, email: d.email }, who(user));
+  if (guest_id !== ex.guest_id) assertNotBlacklisted(guest_id, user, !!body.force_blacklist);
   logChanges(id, who(user), ex, d);
   db.prepare(`UPDATE reservations SET room_id=?, guest_name=?, phone=?, email=?, id_document=?, adults=?, children=?,
               check_in=?, check_out=?, rate=?, notes=?, source=?, guest_id=? WHERE id=?`)
@@ -760,11 +779,13 @@ route('GET', '/api/transactions', 'finance', ({ query }) => {
 
 // Guest bills need 'folio'; the hotel's own income and expenses need 'finance'.
 const txPermission = (type) => (GUEST_TX.includes(type) ? 'folio' : 'finance');
-// Voiding: entries on the open shift's sheet can be corrected by reception; closed shifts need 'finance'.
+// Voiding: entries on the open shift's sheet can be corrected by reception; once the shift is closed its money
+// is settled, so payments and refunds too need 'finance'. A charge moves no money: 'folio' is enough.
 function voidPermission(t) {
+  if (t.type === 'charge') return 'folio';
+  if (!t.shift_id || t.shift_id !== currentShiftId()) return 'finance';
   if (GUEST_TX.includes(t.type)) return 'folio';
-  if (t.shift_id && t.shift_id === currentShiftId()) return t.stay_id && t.category === 'Otaq' ? 'checkinout' : 'shift';
-  return 'finance';
+  return t.stay_id && t.category === 'Otaq' ? 'checkinout' : 'shift';
 }
 
 route('POST', '/api/transactions', 'any', ({ body, user }) => {
@@ -797,7 +818,12 @@ route('POST', '/api/transactions/:id/void', 'any', ({ params, user }) => {
   const id = int(params.id, 'id');
   const t = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
   if (!t) throw new HttpError(404, 'Əməliyyat tapılmadı');
-  requirePerm(user, voidPermission(t));
+  const perm = voidPermission(t);
+  if (perm === 'finance' && !can(user, 'finance') && (can(user, 'folio') || can(user, 'shift'))) {
+    throw new HttpError(403, 'Bu yazı açıq növbəyə aid deyil. Onu yalnız maliyyə icazəsi olan (menecer, administrator) ləğv edə bilər.', 'closed_shift');
+  }
+  requirePerm(user, perm);
+  if (t.type !== 'charge') assertOnDuty(user); // only the person on duty corrects their own drawer
   if (t.is_room_charge) throw new HttpError(400, 'Otaq haqqı rezervasiyaya bağlıdır — əvəzində qiyməti və ya tarixləri dəyişin.');
   if (t.voided) throw new HttpError(400, 'Bu əməliyyat artıq ləğv edilib.');
   db.prepare('UPDATE transactions SET voided = 1, voided_by = ?, voided_at = ? WHERE id = ?').run(who(user), nowStamp(), id);
@@ -902,4 +928,6 @@ route('GET', '/api/reports/summary', 'finance', ({ query }) => {
 registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden });
 registerGuestRoutes({ route, forbidden, who });
 registerFileRoutes({ route, forbidden, who });
+registerPhoneRoutes({ route, forbidden });
 registerStaffRoutes({ route, forbidden });
+registerBackupRoutes({ route, who });

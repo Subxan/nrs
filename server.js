@@ -77,7 +77,7 @@ async function assetVersion() {
   return hash.digest('hex').slice(0, 10);
 }
 
-/** index.html with its own scripts, styles and images linked under the current version. */
+/** A page with its own scripts, styles and images linked under the current version. */
 async function versionedIndex(html) {
   const v = await assetVersion();
   return html.replace(/(\s(?:src|href)=")\/(js|css|img)\//g, `$1/v/${v}/$2/`);
@@ -87,13 +87,14 @@ async function serveStatic(res, pathname) {
   let rel;
   try { rel = decodeURIComponent(pathname); } catch { rel = '/'; }
   if (rel === '/') rel = '/index.html';
+  if (rel === '/tel') rel = '/tel.html'; // the phone's camera page (see src/phone.js)
   const versioned = VERSIONED.exec(rel);
   if (versioned) rel = versioned[1];
   const file = path.join(PUBLIC, path.normalize(rel));
   if (!file.startsWith(PUBLIC + path.sep)) return res.writeHead(403, NO_STORE).end();
   try {
     let data = await fs.readFile(file);
-    if (rel === '/index.html') data = await versionedIndex(data.toString('utf8'));
+    if (rel.endsWith('.html')) data = await versionedIndex(data.toString('utf8'));
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
       'Cache-Control': versioned ? IMMUTABLE : 'no-cache' });
     res.end(data);

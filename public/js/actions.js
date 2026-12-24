@@ -172,7 +172,8 @@ export function openReservationForm({ reservation = null, room_id = null, check_
           saved = editing ? await put(`/reservations/${r.id}`, payload) : await post('/reservations', payload);
         } catch (e) {
           if (!(await confirmBlacklisted(e))) return;
-          saved = await post('/reservations', { ...payload, force_blacklist: true });
+          const forced = { ...payload, force_blacklist: true };
+          saved = editing ? await put(`/reservations/${r.id}`, forced) : await post('/reservations', forced);
         }
         await docs.upload(saved.guest_id, { reservation_id: saved.id });
         close();

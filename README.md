@@ -66,6 +66,7 @@ Passwords are stored only as scrypt hashes. Changing a password signs that perso
 - **Check-in / check-out**
   - Check-in posts the room charge (nights × rate) to the guest bill. Dirty rooms ask for confirmation; out-of-order rooms are blocked.
   - Check-out bills the *actual* nights (early departure = fewer nights, overstay = more), takes the final payment, and marks the room dirty.
+- **ID photos** — pick a file, or press "Telefonla çək": the reception phone is connected once per shift with a QR code and its photos land in the form open on the computer. The phone needs to reach the app's address, so this does not work on `localhost`.
 - **Money**
   - Each reservation has a bill (folio): room charge, extras (minibar, food, laundry…), deposits, payments, refunds. Printable as an invoice.
   - Hotel expenses (salaries, utilities, supplies…) and other income.
