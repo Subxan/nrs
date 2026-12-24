@@ -470,7 +470,7 @@ function insertTx({ reservation_id = null, type, category = '', description = ''
   stay_id = null, staff_id = null }) {
   return db.prepare(`INSERT INTO transactions(reservation_id, type, category, description, amount, method, date, created_by,
                        shift_id, stay_id, staff_id, created_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now','localtime')))`)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(reservation_id, type, category, description, amount, method, d || today(), by,
       currentShiftId(), stay_id, staff_id, writtenAt()).lastInsertRowid;
 }

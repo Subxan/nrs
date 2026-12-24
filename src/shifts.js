@@ -572,7 +572,7 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const transfer = money(body.transfer, 'Köçürmə');
     const { lastInsertRowid } = db.prepare(`
       INSERT INTO stays(shift_id, room_id, guest_name, phone, regular, persons, started_at, due_at, price, notes, created_by, guest_id, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now','localtime')))`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(shift.id, room.id, guest_name, phone, regular,
         int(body.persons, 'Nəfər', { min: 1, max: 20, def: 1 }), started, due, price, str(body.notes, 500), who(user), guest_id, writtenAt());
     const id = Number(lastInsertRowid);

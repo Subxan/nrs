@@ -19,8 +19,8 @@ export function withClock(stamp, fn) {
   clock = stamp;
   try { return fn(); } finally { clock = null; }
 }
-/** For the created_at columns: null = the database's own clock. */
-export const writtenAt = () => (clock ? `${clock}:00` : null);
+/** For the created_at columns. Not the database's own clock: on Windows that one ignores the TZ setting. */
+export const writtenAt = () => (clock ? `${clock}:00` : `${nowStamp()}:${pad(new Date().getSeconds())}`);
 
 export const today = () => (clock ? clock.slice(0, 10) : localDate(new Date()));
 
