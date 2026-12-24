@@ -156,3 +156,22 @@ test('expenses and validation', async () => {
   assert.equal(fd.stats.rooms, 33);
   assert.ok(fd.inhouse.length >= 1);
 });
+
+test('the page links its files under a version, so browsers never run old files after a deploy', async () => {
+  const page = await fetch(`http://127.0.0.1:${PORT}/`);
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
+  const html = await page.text();
+  const m = html.match(/src="\/v\/([0-9a-f]+)\/js\/app\.js"/);
+  assert.ok(m, 'app.js is linked under /v/<version>/');
+  assert.match(html, new RegExp(`href="/v/${m[1]}/css/styles\\.css"`));
+  // A versioned file (and a module it imports by a relative path) is served and may be kept for good.
+  for (const f of ['js/app.js', 'js/ui.js', 'css/styles.css']) {
+    const r = await fetch(`http://127.0.0.1:${PORT}/v/${m[1]}/${f}`);
+    assert.equal(r.status, 200, f);
+    assert.match(r.headers.get('cache-control'), /immutable/);
+  }
+  // The plain addresses still work (the service worker, old pages), without the long keep.
+  const plain = await fetch(`http://127.0.0.1:${PORT}/js/app.js`);
+  assert.equal(plain.headers.get('cache-control'), 'no-cache');
+  assert.equal((await fetch(`http://127.0.0.1:${PORT}/v/${m[1]}/../../server.js`)).status === 200, false);
+});

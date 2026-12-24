@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 import { handleApi } from './src/api.js';
 import { authEnabled, createInitialUsers } from './src/auth.js';
 
@@ -56,15 +57,45 @@ function sameOrigin(req) {
   return req.headers['sec-fetch-site'] !== 'cross-site';
 }
 
+// Versioned asset addresses. The hosting CDN tells browsers to keep scripts and styles for hours whatever we
+// send, so after a deploy a browser could run old files. The page (never kept) links its files under
+// /v/<version>/..., the version being a hash of the public folder: a change gives new addresses, and the
+// modules' relative imports follow by themselves. Those addresses may be kept forever.
+const VERSIONED = /^\/v\/[0-9a-f]{1,16}(\/.*)$/;
+const IMMUTABLE = 'public, max-age=31536000, immutable';
+
+async function assetVersion() {
+  const hash = crypto.createHash('sha1');
+  const walk = async (dir) => {
+    for (const e of (await fs.readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) await walk(full);
+      else { const st = await fs.stat(full); hash.update(`${full}:${st.size}:${st.mtimeMs}\n`); }
+    }
+  };
+  await walk(PUBLIC);
+  return hash.digest('hex').slice(0, 10);
+}
+
+/** index.html with its own scripts, styles and images linked under the current version. */
+async function versionedIndex(html) {
+  const v = await assetVersion();
+  return html.replace(/(\s(?:src|href)=")\/(js|css|img)\//g, `$1/v/${v}/$2/`);
+}
+
 async function serveStatic(res, pathname) {
   let rel;
   try { rel = decodeURIComponent(pathname); } catch { rel = '/'; }
   if (rel === '/') rel = '/index.html';
+  const versioned = VERSIONED.exec(rel);
+  if (versioned) rel = versioned[1];
   const file = path.join(PUBLIC, path.normalize(rel));
   if (!file.startsWith(PUBLIC + path.sep)) return res.writeHead(403, NO_STORE).end();
   try {
-    const data = await fs.readFile(file);
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    let data = await fs.readFile(file);
+    if (rel === '/index.html') data = await versionedIndex(data.toString('utf8'));
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control': versioned ? IMMUTABLE : 'no-cache' });
     res.end(data);
   } catch {
     // Never let the hosting CDN keep a "not found": the file may exist after the next deploy.
