@@ -22,7 +22,7 @@ export async function shiftReportPage(el, ctx) {
         ${dutyHtml(current.shift, current, cs)}
         <section class="stats">
           <div class="stat"><span>Gəlir indiyədək</span><strong class="money">${money(cs.income)}</strong><em>otaq ${money(cs.room)} · restoran ${money(cs.restaurant)}</em></div>
-          <div class="stat"><span>Girişlər</span><strong>${cs.stays}</strong><em>${current.in_house.length} qonaq oteldə</em></div>
+          <div class="stat"><span>Girişlər</span><strong>${cs.stays}</strong><em>${current.in_house.length + current.in_house_booked.length} qonaq oteldə</em></div>
           <div class="stat warn"><span>Xərc + Ə/H</span><strong class="money">${money(cs.expenses + cs.wages)}</strong><em>xərc ${money(cs.expenses)} · Ə/H ${money(cs.wages)}</em></div>
           <div class="stat"><span>Kassada olmalı</span><strong class="money">${cs.expected_cash == null ? '—' : money(cs.expected_cash)}</strong><em>nağd · POS ${money(cs.in_by.card - cs.out_by.card)}</em></div>
         </section>

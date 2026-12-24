@@ -4,7 +4,7 @@ import {
   openModal, HK, statusBadge, can,
 } from '../ui.js';
 import { checkIn, openCheckout, setHousekeeping, openReservationForm } from '../actions.js';
-import { openStayForm, openStayExtend, openStayPayment, checkoutStay } from '../stays.js';
+import { openStayForm, openStayDetails, openStayExtend, openStayPayment, checkoutStay } from '../stays.js';
 import { timeOf } from '../ui.js';
 
 const STATE_LABEL = { available: 'Boş', arriving: 'Gəlir', reserved: 'Bron', occupied: 'Dolu' };
@@ -133,10 +133,11 @@ async function roomPanel(r, date, todayStr) {
   const short = (x) => `
     <div class="panel-stay">
       <div class="panel-stay-head"><span class="label">Hazırda otaqda · 12 saatlıq</span>${x.overdue ? '<span class="badge st-no_show">vaxtı keçib</span>' : ''}</div>
-      ${guests ? `<a class="name" href="#/shift" data-close>${esc(x.guest_name)}</a>` : ''}
+      ${guests ? `<button type="button" class="name link-name" data-stay-open>${esc(x.guest_name)}</button>` : ''}
       <div class="meta">giriş ${fmtStamp(x.started_at)} → çıxış ${fmtStamp(x.due_at)} · ${guestsText(x)} nəf.${guests && x.phone ? ` · ${esc(x.phone)}` : ''}</div>
       ${desk && guests ? `<div class="row-actions">
         <button class="btn small" data-stay-out>Çıxış et</button>
+        <button class="btn small ghost" data-stay-open>Məlumat</button>
         <button class="btn small ghost" data-stay-extend>Uzat</button>
         <button class="btn small ghost" data-stay-pay>Ödəniş</button>
       </div>` : ''}
@@ -185,6 +186,7 @@ async function roomPanel(r, date, todayStr) {
       el.querySelectorAll('[data-hk]').forEach((b) => b.addEventListener('click', () => { close(); setHousekeeping(r.id, b.dataset.hk); }));
       el.querySelector('[data-walkin]')?.addEventListener('click', () => { close(); openStayForm({ room_id: r.id }); });
       const occ = { ...r.occupant, room_number: r.number };
+      el.querySelectorAll('[data-stay-open]').forEach((b) => b.addEventListener('click', () => { close(); openStayDetails(occ.id); }));
       el.querySelector('[data-stay-out]')?.addEventListener('click', () => { close(); checkoutStay(occ); });
       el.querySelector('[data-stay-extend]')?.addEventListener('click', () => { close(); openStayExtend(occ, r.rate); });
       el.querySelector('[data-stay-pay]')?.addEventListener('click', () => { close(); openStayPayment(occ); });

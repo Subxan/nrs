@@ -1,4 +1,6 @@
 import { icon } from './icons.js';
+import { keepKey } from './api.js';
+import { keepDraft } from './draft.js';
 // ---------- escaping & formatting
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -222,10 +224,11 @@ function enhanceRoomSelect(sel) {
     const chip = (o) => {
       const text = o.textContent.trim();
       const [num, ...rest] = text.split(' · ');
-      const price = rest.find((x) => /\d,\d{2}/.test(x)) || '';
+      // A taken room says so; who is in it shows on hover (the option's text ends "— tutulub: ad").
+      const price = o.disabled ? 'tutulub' : rest.find((x) => /\d,\d{2}/.test(x)) || '';
       const flags = [/çirkli/.test(text) && 'dirty', /bron/.test(text) && 'booked', o.disabled && 'off', o.selected && 'on'].filter(Boolean);
       return `<button type="button" role="option" class="rp-chip ${flags.join(' ')}" data-value="${esc(o.value)}" data-num="${esc(num)}"
-        title="${esc(text)}${o.disabled ? ' — tutulub' : ''}" ${o.disabled ? 'disabled' : ''} aria-selected="${o.selected}">
+        title="${esc(text)}${o.disabled && !/tutulub/.test(text) ? ' — tutulub' : ''}" ${o.disabled ? 'disabled' : ''} aria-selected="${o.selected}">
         <strong>${esc(num)}</strong><span>${esc(price)}</span></button>`;
     };
     panel = document.createElement('div');
@@ -489,7 +492,9 @@ export function missingFields(form) {
 }
 
 /** Wire a <form> inside a modal: checks required fields, shows server errors inline, disables the button while saving. */
-export function handleForm(form, submit) {
+export function handleForm(form, submit, draft = null) {
+  const kept = draft && keepDraft(form, draft); // { name, title, main }: survives a lost connection (draft.js)
+  let retry = null;
   const errorBox = form.querySelector('.form-error');
   form.noValidate = true; // our own alert (showAlert) instead of the browser's bubble
   form.addEventListener('submit', async (e) => {
@@ -508,8 +513,11 @@ export function handleForm(form, submit) {
     if (errorBox) errorBox.hidden = true;
     btn && (btn.disabled = true);
     try {
-      await submit(Object.fromEntries(new FormData(form)));
+      keepKey(kept?.retry || retry);
+      if ((await submit(Object.fromEntries(new FormData(form)))) !== false) kept?.saved();
     } catch (err) {
+      retry = err.retry || null;
+      if (err.retry) kept?.failed(err.retry); else if (kept) kept.retry = null;
       if (errorBox) { errorBox.textContent = err.message; errorBox.hidden = false; } else toast(err.message, 'error');
     } finally {
       btn && (btn.disabled = false);

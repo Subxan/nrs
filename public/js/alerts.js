@@ -1,9 +1,10 @@
 // Due-soon alerts: 15 minutes before a 12-hour stay ends, and again when its time has run out, reception
 // gets a card in the corner (with a short sound, and a desktop notification if allowed) with Uzat / Çıxış.
 import { get } from './api.js';
-import { esc, can, timeOf } from './ui.js';
+import { esc, can, timeOf, nowStamp } from './ui.js';
 import { openStayExtend, checkoutStay } from './stays.js';
 import { setHousekeeping } from './actions.js';
+import { saveSnapshot } from './offline.js';
 
 const SOON = 15; // minutes
 const seen = new Set(JSON.parse(sessionStorage.getItem('alerts-seen') || '[]'));
@@ -34,6 +35,8 @@ function beep() {
 
 // A system notification when the app is in the background. Phones only allow them from a service worker.
 let swReg = null;
+// The version in the address: after a deploy the hosting's cache can't hand out the old worker.
+const SW = `/sw.js?v=${/\/v\/([0-9a-f]+)\//.exec(import.meta.url)?.[1] || ''}`;
 async function notify(title, body, tag, url) {
   if (!('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
   try {
@@ -145,7 +148,10 @@ async function check() {
   checkRooms();
   if (loggedOut() || !can('checkinout')) return;
   let data;
-  try { data = await get('/stays/active'); } catch { return; }
+  try { data = await get('/stays/active'); saveSnapshot(); } catch (e) {
+    if (!e.network) return;
+    data = { stays: lastStays, now: nowStamp() }; // no internet: the times are known, keep warning
+  }
   lastStays = data.stays;
   const now = new Date(data.now.replace(' ', 'T'));
   const active = new Set();
@@ -164,7 +170,7 @@ async function check() {
 }
 
 export function startAlerts() {
-  if (!swReg && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').then((r) => { swReg = r; }).catch(() => {});
+  if (!swReg && 'serviceWorker' in navigator) navigator.serviceWorker.register(SW, { updateViaCache: 'none' }).then((r) => { swReg = r; }).catch(() => {});
   if (!stack) {
     stack = document.createElement('div');
     stack.className = 'alert-stack noprint';

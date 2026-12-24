@@ -1,7 +1,7 @@
 import { get } from '../api.js';
 import { esc, money, fmtLong, fmtShort, fmtStamp, guestsText, nightsText, empty, can, nowStamp } from '../ui.js';
 import { checkIn, openCheckout, setHousekeeping, openReservationForm } from '../actions.js';
-import { checkoutStay } from '../stays.js';
+import { checkoutStay, openStayDetails } from '../stays.js';
 
 // Is the room ready for this arrival? (src/readiness.js)
 function readyBadge(x) {
@@ -84,7 +84,7 @@ export async function frontDesk(el, ctx) {
               <td class="num ${r.due > 0 ? 'neg' : ''}">${money(r.due)}</td>
               <td class="actions">${desk ? `<button class="btn small" data-checkout="${r.id}">Çıxış et</button>` : ''}</td>
             </tr>`).join('')}${d.stays.map((x, i) => `
-            <tr data-href="#/shift">
+            <tr data-open-stay="${x.id}" class="clickable">
               <td class="muted">${d.inhouse.length + i + 1}</td>
               <td><strong>${esc(x.guest_name)}</strong> <span class="muted">· 12 saat</span></td>
               <td class="num">${x.persons}</td>
@@ -115,6 +115,7 @@ export async function frontDesk(el, ctx) {
     e.stopPropagation();
     openCheckout(find(b.dataset.checkout));
   }));
+  el.querySelectorAll('[data-open-stay]').forEach((tr) => tr.addEventListener('click', () => openStayDetails(Number(tr.dataset.openStay))));
   el.querySelectorAll('[data-stay-out]').forEach((b) => b.addEventListener('click', (e) => {
     e.stopPropagation();
     checkoutStay(d.stays.find((x) => x.id === Number(b.dataset.stayOut)));

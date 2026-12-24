@@ -353,10 +353,12 @@ function conflicts(ci, co, excludeId = 0, roomId = null) {
   return db.prepare(sql).all(...params);
 }
 
+// A 12-hour guest keeps the room until their stay ends, and past that until they actually leave.
+const stayBlocks = (s, ci, co) => ci <= (s.due_at.slice(0, 10) > today() ? s.due_at.slice(0, 10) : today()) && co > today();
+
 function assertFree(room, ci, co, excludeId) {
-  // A 12-hour guest in the room keeps it until their stay ends.
   const stay = activeStays().find((s) => s.room_id === room.id);
-  if (stay && ci <= stay.due_at.slice(0, 10) && co > today()) {
+  if (stay && stayBlocks(stay, ci, co)) {
     throw new HttpError(409, `Otaq ${room.number} doludur — ${stay.guest_name} (12 saatlıq, ${stay.due_at}-dək).`);
   }
   const c = conflicts(ci, co, excludeId, room.id)[0];
@@ -647,7 +649,7 @@ route('GET', '/api/availability', 'reservations.view', ({ query }) => {
   const exclude = query.exclude ? int(query.exclude, 'exclude') : 0;
   const busy = conflicts(ci, co, exclude);
   for (const st of activeStays()) {
-    if (ci <= st.due_at.slice(0, 10) && co > today()) {
+    if (stayBlocks(st, ci, co)) {
       busy.push({ id: 0, room_id: st.room_id, guest_name: `${st.guest_name} (12 saat)`, check_in: st.started_at.slice(0, 10), check_out: st.due_at.slice(0, 10), status: 'stay' });
     }
   }
@@ -925,7 +927,8 @@ route('GET', '/api/reports/summary', 'finance', ({ query }) => {
 });
 
 // ---------------------------------------------------------------- shift sheet, 12-hour stays, staff
-registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden });
+registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden,
+  bookedGuests: () => listReservations(`r.status = 'checked_in'`) });
 registerGuestRoutes({ route, forbidden, who });
 registerFileRoutes({ route, forbidden, who });
 registerPhoneRoutes({ route, forbidden });

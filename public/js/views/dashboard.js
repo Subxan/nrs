@@ -35,7 +35,7 @@ export async function dashboardPage(el, ctx) {
           ${sh ? `<a class="btn small" href="#/shift">Növbəyə bax ${icon('arrow')}</a>` : ''}
         </header>
         ${sh ? `
-          ${dutyHtml(sh, { summary: m, in_house: Array(d.guests.stays).fill(0) }, sh)}
+          ${dutyHtml(sh, { summary: m, in_house: Array(d.guests.stays + d.guests.reservations).fill(0) }, sh)}
           <div class="kpis">
             ${kpi('trend', 'Növbədə gəlir', money(m.income), `otaq ${money(m.room)} · restoran ${money(m.restaurant)}`, 'good')}
             ${kpi('receipt', 'Xərc + Ə/H', money(m.expenses + m.wages), `xərc ${money(m.expenses)} · ə/h ${money(m.wages)}`, 'warn')}

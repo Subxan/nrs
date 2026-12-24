@@ -1,5 +1,5 @@
 import { get, post } from './api.js';
-import { settings, session, can, esc, toast, handleForm, openModal, enhanceDates, startPagers, staffNames } from './ui.js';
+import { settings, session, can, esc, toast, showAlert, handleForm, openModal, enhanceDates, startPagers, staffNames } from './ui.js';
 import { openReservationForm } from './actions.js';
 import { initTheme } from './theme.js';
 import { frontDesk } from './views/frontdesk.js';
@@ -12,6 +12,9 @@ import { housekeepingPage } from './views/housekeeping.js';
 import { shiftPage } from './views/shift.js';
 import { shiftReportPage } from './views/shiftReport.js';
 import { startAlerts } from './alerts.js';
+import { net } from './net.js';
+import { clearDrafts, draftsFor } from './draft.js';
+import { offlinePage, clearSnapshot } from './offline.js';
 import { startIcons, icon } from './icons.js';
 import { dashboardPage } from './views/dashboard.js';
 import { guestsPage } from './views/guests.js';
@@ -46,6 +49,27 @@ function applyPermissions() {
   });
 }
 
+// "Yenilə" turns until the fresh data is on the page (long enough to be seen), then shows a tick.
+let refreshing = false;
+function markRefresh(state) {
+  const b = view.querySelector('[data-refresh]');
+  if (!b) return;
+  b.classList.toggle('spin', state === 'spin');
+  b.classList.toggle('done', state === 'done');
+  b.innerHTML = icon(state === 'done' ? 'check' : 'refresh');
+  b.title = { spin: 'Yenilənir…', done: 'Yeniləndi' }[state] || 'Yenilə';
+  b.setAttribute('aria-label', b.title);
+}
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  markRefresh('spin');
+  await Promise.all([render(), new Promise((r) => { setTimeout(r, 600); })]);
+  refreshing = false;
+  markRefresh(offlineShown ? '' : 'done');
+  setTimeout(() => { if (!refreshing) markRefresh(''); }, 1500);
+}
+
 // Top-right of every page: refresh (icon, with a tooltip) and "Yeni rezervasiya".
 function addHeadTools() {
   const head = view.querySelector('.page-head');
@@ -57,15 +81,15 @@ function addHeadTools() {
   // Pages with their own toolbar: the tools join it after a separator, so it wraps as one row.
   const row = head.querySelector(':scope > .btn-row');
   if (row) { row.insertAdjacentHTML('beforeend', '<span class="tb-sep" aria-hidden="true"></span>'); row.append(tools); } else head.append(tools);
-  tools.querySelector('[data-refresh]').addEventListener('click', (e) => {
-    e.currentTarget.classList.add('spin');
-    render();
-  });
+  tools.querySelector('[data-refresh]').addEventListener('click', refresh);
+  if (refreshing) markRefresh('spin'); // the page was drawn anew under a turning button
   tools.querySelector('[data-new-res]')?.addEventListener('click', () => openReservationForm());
 }
 
 const view = document.getElementById('view');
 let renderId = 0;
+let booted = false; // signed in and the first page drawn; false while the program was opened without internet
+let offlineShown = false; // the last known state is on screen instead of the page asked for
 
 async function render() {
   const id = ++renderId;
@@ -95,7 +119,9 @@ async function render() {
   try {
     await page(view, ctx);
     if (id === renderId) addHeadTools();
+    offlineShown = false;
   } catch (e) {
+    if (id === renderId && e.network) { offlineShown = true; offlinePage(view); return; }
     if (id === renderId) view.innerHTML = `<div class="page"><div class="error-box">Səhifəni yükləmək alınmadı: ${esc(e.message)}</div></div>`;
   }
 }
@@ -113,6 +139,7 @@ const loggedOut = () => document.body.classList.contains('logged-out');
 function showLogin(hotelName = settings.hotel_name) {
   document.querySelectorAll('.modal-backdrop').forEach((m) => m.remove());
   document.body.classList.add('logged-out');
+  clearSnapshot(); // guests' names don't stay on a computer nobody is signed in to
   renderId++; // cancel any page that is still loading
   view.innerHTML = `
     <div class="login-wrap">
@@ -129,13 +156,18 @@ function showLogin(hotelName = settings.hotel_name) {
   form.username.focus();
   handleForm(form, async ({ username, password }) => {
     await post('/auth/login', { username, password });
+    localStorage.removeItem(LOGOUT);
     document.body.classList.remove('logged-out');
     await start();
   });
 }
 
+const LOGOUT = 'logout-pending'; // "Hesabdan çıx" pressed without internet: done as soon as it is back
 async function start() {
+  if (localStorage.getItem(LOGOUT)) { await post('/auth/logout'); localStorage.removeItem(LOGOUT); }
   const me = await get('/auth/me');
+  booted = true;
+  document.body.classList.remove('offline-boot');
   session.user = me.user;
   session.authEnabled = me.auth_enabled;
   document.getElementById('whoami').textContent = me.user ? me.user.username : 'Hesabsız rejim';
@@ -150,10 +182,35 @@ async function start() {
   if (can('finance') && ['', '#', '#/'].includes(location.hash)) history.replaceState(null, '', '#/dashboard');
   render();
   startAlerts();
+  const left = draftsFor(me.user?.id);
+  if (left.length) showAlert('Yarımçıq qalan forma var. Həmin formanı açanda bərpa edə bilərsiniz', left.map((d) => `${d.title} · ${d.label}`), 12000);
 }
 
-window.addEventListener('hashchange', () => !loggedOut() && render());
-window.addEventListener('data-changed', () => !loggedOut() && render());
+// Opened without internet: the last known state, no menu. The program starts by itself when it is back.
+function boot() {
+  return start().catch((e) => {
+    if (e.network) {
+      booted = false;
+      document.body.classList.add('offline-boot');
+      offlinePage(view);
+      return;
+    }
+    view.innerHTML = `<div class="page"><div class="error-box">Serverə qoşulmaq alınmadı: ${esc(e.message)}</div></div>`;
+  });
+}
+let wasDown = false;
+window.addEventListener('net-change', () => {
+  if (net.down) { wasDown = true; return; }
+  if (!booted) { wasDown = false; boot(); return; }
+  if (!wasDown) return;
+  wasDown = false;
+  if (loggedOut()) return;
+  toast('İnternet qayıtdı');
+  if (offlineShown) render(); else window.dispatchEvent(new Event('data-changed'));
+});
+
+window.addEventListener('hashchange', () => booted && !loggedOut() && render());
+window.addEventListener('data-changed', () => booted && !loggedOut() && !net.down && render());
 window.addEventListener('auth-required', () => !loggedOut() && showLogin());
 // The account menu above the user card: theme, password, log out. The chevron turns when it opens.
 const userCard = document.getElementById('user-card');
@@ -190,7 +247,8 @@ document.addEventListener('keydown', (e) => {
 });
 document.getElementById('change-pass').addEventListener('click', changeOwnPassword);
 document.getElementById('logout').addEventListener('click', async () => {
-  await post('/auth/logout').catch(() => {});
+  clearDrafts();
+  await post('/auth/logout').catch((e) => { if (e.network) localStorage.setItem(LOGOUT, '1'); });
   showLogin();
 });
 
@@ -235,6 +293,4 @@ function changeOwnPassword() {
   });
 }
 
-start().catch((e) => {
-  view.innerHTML = `<div class="page"><div class="error-box">Serverə qoşulmaq alınmadı: ${esc(e.message)}</div></div>`;
-});
+boot();

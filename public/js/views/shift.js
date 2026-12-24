@@ -1,8 +1,8 @@
 // Növbə: the shift sheet that replaces the hotel's daily Excel sheet.
 import { get } from '../api.js';
 import {
-  esc, money, fmtShort, fmtStamp, timeOf, nowStamp, empty, can, whoText, SHIFT_METHODS, settings, confirmDialog, exportMenu, personName } from '../ui.js';
-import { voidTransaction } from '../actions.js';
+  esc, money, fmtShort, fmtStamp, timeOf, nowStamp, empty, can, whoText, SHIFT_METHODS, settings, confirmDialog, exportMenu, personName, toast } from '../ui.js';
+import { voidTransaction, openReservationExtend, openCheckout } from '../actions.js';
 import { icon } from '../icons.js';
 import {
   openStayForm, openStayDetails, openStayPayment, openStayExtend, checkoutStay, voidStay, editStay,
@@ -80,7 +80,7 @@ async function otherShiftState(el, ctx, data) {
           ${esc(sh.opened_by || 'O')} növbəni bağlamadan gedibsə, aşağıdakı düymə ilə təhvil alın.</p>
         ${can('shift') ? '<button class="btn" data-takeover data-icon="swap">Növbəni təhvil al</button>' : ''}
       </section>
-      ${handoverHtml({ in_house: data.in_house }, false)}
+      ${handoverHtml({ in_house: data.in_house, in_house_booked: data.in_house_booked }, false)}
       ${shiftList(list)}
     </div>`;
   el.querySelector('[data-takeover]')?.addEventListener('click', () => takeoverDialog(sh));
@@ -119,7 +119,7 @@ export function dutyHtml(shift, data, s) {
         <div><dt>Açılıb</dt><dd>${fmtStamp(shift.opened_at)}</dd></div>
         <div><dt>${open ? 'Müddət' : 'Bağlanıb'}</dt><dd>${open ? spanText(shift.opened_at) : `${fmtStamp(shift.closed_at)} · ${person(shift.closed_by, '')}`}</dd></div>
         ${open ? `<div><dt>Son əməliyyat</dt><dd>${last ? `${timeOf(last.at)}${last.by ? ` · ${esc(last.by)}` : ''}` : '<span class="muted">hələ yoxdur</span>'}</dd></div>` : ''}
-        ${open && data.in_house ? `<div><dt>Oteldə</dt><dd>${data.in_house.length} qonaq</dd></div>` : ''}
+        ${open && data.in_house ? `<div><dt>Oteldə</dt><dd>${data.in_house.length + (data.in_house_booked?.length || 0)} qonaq</dd></div>` : ''}
         <div><dt>Açılışda kassa</dt><dd>${money(s.opening_cash)}</dd></div>
       </dl>
     </section>`;
@@ -135,9 +135,12 @@ export function leftText(min) {
 }
 
 /** The previous shift's handover note and the 12-hour guests still in the hotel. */
+const ref = (g) => `data-id="${g.id}"${g.booked ? ' data-booked' : ''}`;
 function handoverHtml(data, live) {
   const prev = data.previous;
-  const guests = data.in_house || [];
+  // 12-hour guests and guests with a reservation, whoever leaves first on top.
+  const guests = [...(data.in_house || []), ...(data.in_house_booked || []).map((r) => ({ ...r, booked: true }))]
+    .sort((a, b) => (a.due_at < b.due_at ? -1 : 1));
   const desk = live && can('checkinout');
   return `
     ${prev?.notes ? `
@@ -159,15 +162,16 @@ function handoverHtml(data, live) {
         <div class="inroom ${tone}">
           <div class="inroom-head">
             <span class="room-chip st-occupied">${esc(g.room_number)}</span>
-            <div class="inroom-who"><strong>${esc(g.guest_name)}</strong>${g.regular ? ' <span class="badge dm-badge" title="Daimi müştəri — tez-tez gələn qonaq">DM</span>' : ''}
-              <span class="muted">${timeOf(g.started_at)} → ${fmtStamp(g.due_at)}</span></div>
+            <div class="inroom-who">${g.booked && !can('reservations.view') ? `<strong>${esc(g.guest_name)}</strong>`
+                : `<button type="button" class="link-name" data-hact="details" ${ref(g)} title="Qonağın məlumatları, vəsiqəsi, ödənişləri">${esc(g.guest_name)}</button>`}${g.regular ? ' <span class="badge dm-badge" title="Daimi müştəri — tez-tez gələn qonaq">DM</span>' : ''}
+              <span class="muted">${g.booked ? `${fmtStamp(g.started_at)} → ${fmtStamp(g.due_at)} · rezervasiya` : `${timeOf(g.started_at)} → ${fmtStamp(g.due_at)}`}</span></div>
           </div>
           <div class="inroom-bar" title="${done}% keçib"><i style="width:${done}%"></i></div>
           <div class="inroom-foot">
             <span class="inroom-left">${leftText(m)}</span>
             ${g.due > 0 ? `<span class="neg strong" title="Ödənilməmiş məbləğ">borc ${money(g.due)}</span>` : ''}
-            ${desk ? `<span class="spacer"></span><button class="btn small ghost" data-hact="extend" data-id="${g.id}">Uzat</button>
-              <button class="btn small" data-hact="out" data-id="${g.id}">Çıxış</button>` : ''}
+            ${desk ? `<span class="inroom-acts"><button class="btn small ghost" data-hact="extend" ${ref(g)}>Uzat</button>
+              <button class="btn small" data-hact="out" ${ref(g)}>Çıxış</button></span>` : ''}
           </div>
         </div>`;
       }).join('')}</div>
@@ -176,9 +180,18 @@ function handoverHtml(data, live) {
 
 function wireHandover(el, data, live, rate = () => undefined) {
   const find = (id) => (data.in_house || []).find((g) => g.id === Number(id));
-  el.querySelectorAll('[data-hact]').forEach((b) => b.addEventListener('click', () => {
+  el.querySelectorAll('[data-hact]').forEach((b) => b.addEventListener('click', async () => {
+    if (b.dataset.booked !== undefined) {
+      if (b.dataset.hact === 'details') { location.hash = `#/reservations/${b.dataset.id}`; return; }
+      try {
+        const r = await get(`/reservations/${b.dataset.id}`);
+        if (b.dataset.hact === 'extend') openReservationExtend(r); else openCheckout(r);
+      } catch (e) { toast(e.message, 'error'); }
+      return;
+    }
     const g = find(b.dataset.id);
-    if (b.dataset.hact === 'extend') openStayExtend(g, rate(g.room_id));
+    if (b.dataset.hact === 'details') openStayDetails(g.id);
+    else if (b.dataset.hact === 'extend') openStayExtend(g, rate(g.room_id));
     else checkoutStay(g);
   }));
 }
@@ -244,7 +257,7 @@ function sheetView(el, data, rooms, { live }) {
     return `
       <tr class="${x.status === 'void' ? 'voided' : ''} ${overdue ? 'overdue' : ''}">
         <td class="muted">${i + 1}</td>
-        <td><button type="button" class="link-name" data-act="details" data-id="${x.id}" title="Ödənişlər və sifarişlər">${esc(x.guest_name)}</button>${x.orders?.length ? ` <button type="button" class="order-pill" data-act="details" data-id="${x.id}" title="Nə sifariş edib">${icon('utensils')}${x.orders.length}</button>` : ''}${x.earlier_shift ? ' <span class="muted" title="Əvvəlki növbədə giriş edib">· əvvəlki növbə</span>' : ''}${x.notes ? `<div class="muted small">${esc(x.notes)}</div>` : ''}</td>
+        <td><button type="button" class="link-name" data-act="details" data-id="${x.id}" title="Qonağın məlumatları, vəsiqəsi, ödənişləri və sifarişləri">${esc(x.guest_name)}</button>${x.orders?.length ? ` <button type="button" class="order-pill" data-act="details" data-id="${x.id}" title="Nə sifariş edib">${icon('utensils')}${x.orders.length}</button>` : ''}${x.earlier_shift ? ' <span class="muted" title="Əvvəlki növbədə giriş edib">· əvvəlki növbə</span>' : ''}${x.notes ? `<div class="muted small">${esc(x.notes)}</div>` : ''}</td>
         <td class="num">${x.persons}</td>
         <td>${x.regular ? '<span class="badge dm-badge" title="Daimi müştəri — tez-tez gələn qonaq">DM</span> ' : ''}${phone}</td>
         <td class="nowrap">${x.earlier_shift ? fmtShort(x.started_at.slice(0, 10)) + ' ' : ''}${timeOf(x.started_at)} → ${out}</td>
@@ -315,7 +328,7 @@ function sheetView(el, data, rooms, { live }) {
       <div class="sheet-grid">
         <section class="card sheet-card">
           <header class="card-head"><h2>${icon('receipt')} Girişlər və satışlar</h2><span class="count">${s.stays}</span><span class="spacer"></span>
-            <span class="muted">bu növbənin pul cədvəli · qonağa basın — ödənişlər və sifarişlər</span></header>
+            <span class="muted">bu növbənin pul cədvəli · qonağa basın — məlumatları, vəsiqə, ödənişlər</span></header>
           ${rows.length ? `<div class="table-wrap"><table data-page class="table compact sheet">
             <thead>
               <tr><th>#</th><th>Ad Soyad</th><th class="num">Nəf</th><th>Nömrə</th><th>Giriş → çıxış</th><th>Otaq</th>

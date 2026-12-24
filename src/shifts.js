@@ -11,7 +11,8 @@ import { readinessAlerts, readinessText } from './readiness.js';
 import { db, tx, getSettings } from './db.js';
 import { HttpError, nowStamp, str, int, oneOf } from './util.js';
 import { can } from './auth.js';
-import { initGuests, resolveGuest, assertNotBlacklisted, autoRegular } from './guests.js';
+import { initGuests, resolveGuest, assertNotBlacklisted, autoRegular, correctGuest, guestSummary } from './guests.js';
+import { filesOfGuest, isReception } from './files.js';
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS shifts (
@@ -72,11 +73,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS stay_changes (
   new_value TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_stay_changes ON stay_changes(stay_id);`);
+const logStayChange = (stayId, by, field, from, to) =>
+  db.prepare('INSERT INTO stay_changes(stay_id, at, by, field, old_value, new_value) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(stayId, nowStamp(), by, field, String(from ?? ''), String(to ?? ''));
 function logStayChanges(before, after, by) {
   for (const f of ['price', 'due_at', 'guest_name', 'phone', 'persons', 'notes']) {
     if (String(before[f] ?? '') === String(after[f] ?? '')) continue;
-    db.prepare('INSERT INTO stay_changes(stay_id, at, by, field, old_value, new_value) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(after.id, nowStamp(), by, f, String(before[f] ?? ''), String(after[f] ?? ''));
+    logStayChange(after.id, by, f, before[f], after[f]);
   }
 }
 
@@ -238,6 +241,9 @@ const lastActivity = (shiftId) => db.prepare(`SELECT created_at AS at, created_b
   UNION ALL SELECT created_at, created_by FROM stays WHERE shift_id = ? ORDER BY at DESC LIMIT 1`).get(shiftId, shiftId) || null;
 
 // ---- the sheet: everything recorded in one shift, laid out like the Excel sheet
+/** An order with no text of its own: "ad · otaq 101" is written for it (the name or room may have changed since). */
+const plainOrder = (t) => / · otaq \S+$/.test(t.description);
+
 function sheet(shiftId) {
   const shift = { ...shiftById(shiftId) };
   shift.opened_by_group = groupOf(shift.opened_by);
@@ -263,7 +269,7 @@ function sheet(shiftId) {
       total: sum(mine),
       // What the guest ordered (each restaurant entry on their row), so the sheet shows more than a sum.
       orders: mine.filter((t) => t.category === RESTAURANT).map((t) => ({
-        id: t.id, description: t.description === `${s.guest_name} · otaq ${s.room_number}` ? '' : t.description,
+        id: t.id, description: plainOrder(t) ? '' : t.description,
         amount: t.amount, method: t.method, created_at: t.created_at, created_by: t.created_by,
       })),
       due: s.status === 'void' ? 0 : s.price - paidAll,
@@ -284,7 +290,7 @@ function sheet(shiftId) {
 // ---- staff (for paying daily wages from a list)
 
 // ---- routes
-export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden }) {
+export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden, bookedGuests }) {
   const canSee = (user) => can(user, 'shift') || can(user, 'checkinout') || can(user, 'finance');
   const money = (v, name) => int(v, name, { min: 0, def: 0 });
 
@@ -306,7 +312,10 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
       WHERE closed_at IS NOT NULL ${beforeId ? 'AND id < ?' : ''} ORDER BY id DESC LIMIT 1`).get(...(beforeId ? [beforeId] : [])) || null;
     return { previous: prev };
   };
-  const extras = () => ({ stay_hours: stayHours(), blind_count: blindCount(), in_house: activeStays() });
+  const extras = () => ({ stay_hours: stayHours(), blind_count: blindCount(), in_house: activeStays(),
+    // Guests who came with a reservation are in the rooms too: the same list on the shift page.
+    in_house_booked: bookedGuests().map((r) => ({ id: r.id, room_id: r.room_id, room_number: r.room_number, guest_name: r.guest_name,
+      started_at: r.checked_in_at || `${r.check_in} 14:00`, due_at: r.late_until || `${r.check_out} ${getSettings().checkout_time || '12:00'}`, due: r.due })) });
 
   route('GET', '/api/shift/current', 'any', ({ user }) => {
     if (!canSee(user)) throw forbidden();
@@ -526,28 +535,33 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
   });
 
   // ---- 12-hour stays
+  // A room somebody may be put into now. Dirty or booked: refused with a question, `force` answers it.
+  const assertUsable = (room, force) => {
+    if (room.housekeeping === 'out_of_order') throw new HttpError(409, `Otaq ${room.number} xidmətdən kənardır.`);
+    const occ = roomOccupant(room.id);
+    if (occ) throw new HttpError(409, `Otaq ${room.number} doludur (${occ}). Əvvəlcə həmin qonağın çıxışını edin.`);
+    if (room.housekeeping === 'dirty' && !force) throw new HttpError(409, `Otaq ${room.number} çirkli kimi qeyd olunub.`, 'room_dirty');
+  };
+  const assertNotBooked = (room, from, until, force) => {
+    const booked = !force && db.prepare(`SELECT guest_name, check_in FROM reservations
+      WHERE room_id = ? AND status = 'booked' AND check_in <= ? AND check_out > ? ORDER BY check_in LIMIT 1`)
+      .get(room.id, until.slice(0, 10), from.slice(0, 10));
+    if (booked) throw new HttpError(409, `Otaq ${room.number} ${booked.check_in} tarixinə ${booked.guest_name} üçün bron edilib.`, 'room_reserved');
+  };
+  const payment = (body) => ({ cash: money(body.cash, 'Nağd'), pos: money(body.pos, 'POS'), transfer: money(body.transfer, 'Köçürmə') });
+
   route('POST', '/api/stays', 'checkinout', ({ body, user }) => tx(() => {
     const shift = requireOpenShift(user);
     const room = roomById(int(body.room_id, 'Otaq', { min: 1 }));
     const guest_name = str(body.guest_name, 120);
     if (!guest_name) throw new HttpError(400, 'Qonağın adı tələb olunur');
-    if (room.housekeeping === 'out_of_order') throw new HttpError(409, `Otaq ${room.number} xidmətdən kənardır.`);
-    const occ = roomOccupant(room.id);
-    if (occ) throw new HttpError(409, `Otaq ${room.number} doludur (${occ}). Əvvəlcə həmin qonağın çıxışını edin.`);
-    if (room.housekeeping === 'dirty' && !body.force) {
-      throw new HttpError(409, `Otaq ${room.number} çirkli kimi qeyd olunub.`, 'room_dirty');
-    }
+    assertUsable(room, body.force);
     const now = nowStamp();
     const started = body.started_at ? stampInput(body.started_at, 'Giriş vaxtı') : now;
     if (started > addHours(now, 0.1)) throw new HttpError(400, 'Giriş vaxtı gələcəkdə ola bilməz');
     const hours = stayHours();
     const due = addHours(started, hours);
-    const booked = db.prepare(`SELECT guest_name, check_in FROM reservations
-                               WHERE room_id = ? AND status = 'booked' AND check_in <= ? AND check_out > ?`)
-      .get(room.id, due.slice(0, 10), started.slice(0, 10));
-    if (booked && !body.force) {
-      throw new HttpError(409, `Otaq ${room.number} ${booked.check_in} tarixinə ${booked.guest_name} üçün bron edilib.`, 'room_reserved');
-    }
+    assertNotBooked(room, started, due, body.force);
     const price = body.price === undefined || body.price === '' ? room.rate : money(body.price, 'Qiymət');
     const phone = str(body.phone, 50);
     const guest_id = resolveGuest({ guest_id: body.guest_id, name: guest_name, phone, regular: !!body.regular }, who(user));
@@ -582,7 +596,7 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     requireOpenShift(user);
     const s = stayById(int(params.id, 'id'));
     if (s.status === 'void') throw new HttpError(400, 'Bu qalma ləğv edilib.');
-    const amounts = { cash: money(body.cash, 'Nağd'), pos: money(body.pos, 'POS'), transfer: money(body.transfer, 'Köçürmə') };
+    const amounts = payment(body);
     if (!(amounts.cash + amounts.pos + amounts.transfer > 0)) throw new HttpError(400, 'Sıfırdan böyük məbləğ daxil edin');
     payStay(s.id, amounts, user);
     return stayById(s.id);
@@ -597,7 +611,13 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const live = transactions.filter((t) => !t.voided);
     const sumOf = (cat) => live.filter((t) => t.category === cat).reduce((a, t) => a + t.amount, 0);
     const changes = db.prepare('SELECT at, by, field, old_value, new_value FROM stay_changes WHERE stay_id = ? ORDER BY id').all(s.id);
-    return { ...s, room_number: roomById(s.room_id).number, transactions, changes,
+    const room = roomById(s.room_id);
+    // Who the guest is and their documents: for reception, not for someone who only sees the money.
+    const g = s.guest_id && isReception(user) ? guestSummary(s.guest_id) : null;
+    const guest = g && { id: g.id, name: g.name, phone: g.phone, id_document: g.id_document, visits: g.visits, regular: g.regular,
+      blacklisted: g.blacklisted, blacklist_reason: g.blacklist_reason, notes: g.notes, files: filesOfGuest(g.id) };
+    return { ...s, room_number: room.number, room_rate: room.rate, guest, changes,
+      transactions: transactions.map((t) => ({ ...t, plain: t.category === RESTAURANT && plainOrder(t) })),
       room_paid: sumOf(ROOM), restaurant: sumOf(RESTAURANT), due: s.status === 'void' ? 0 : s.price - sumOf(ROOM) };
   });
 
@@ -609,10 +629,17 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const guest_name = body.guest_name === undefined ? s.guest_name : str(body.guest_name, 120);
     if (!guest_name) throw new HttpError(400, 'Qonağın adı tələb olunur');
     const phone = body.phone === undefined ? s.phone : str(body.phone, 50);
-    // A corrected name or number may be another guest; the same guest keeps their link.
-    const sameGuest = s.guest_id && guest_name === s.guest_name && phone === s.phone && !body.guest_id;
-    const guest_id = sameGuest ? s.guest_id : resolveGuest({ guest_id: body.guest_id, name: guest_name, phone }, who(user));
-    if (guest_id !== s.guest_id) assertNotBlacklisted(guest_id, user, !!body.force_blacklist);
+    const id_document = body.id_document === undefined ? undefined : str(body.id_document, 80);
+    const docOf = (id) => (id && db.prepare('SELECT id_document FROM guests WHERE id = ?').get(id)?.id_document) || '';
+    const oldDoc = docOf(s.guest_id);
+    // A corrected name, number or document may be another guest; otherwise the same guest is put right.
+    const guest_id = body.guest_id ? resolveGuest({ guest_id: body.guest_id, name: guest_name, phone, id_document }, who(user))
+      : correctGuest(s.guest_id, s, { name: guest_name, phone, id_document }, who(user));
+    if (guest_id !== s.guest_id) {
+      assertNotBlacklisted(guest_id, user, !!body.force_blacklist);
+      db.prepare('UPDATE guest_files SET guest_id = ? WHERE stay_id = ?').run(guest_id, s.id); // photos taken for this stay go along
+    }
+    if (docOf(guest_id) !== oldDoc) logStayChange(s.id, who(user), 'id_document', oldDoc, docOf(guest_id));
     db.prepare('UPDATE stays SET guest_id = ? WHERE id = ?').run(guest_id, s.id);
     // DM is the guest's (automatic from the 3rd visit, or set by a manager on the guest's page), not typed here.
     const regular = autoRegular(guest_id);
@@ -641,21 +668,42 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const add = body.price === undefined || body.price === '' ? (hours === stayHours() ? rate : hours * hourRate(rate)) : money(body.price, 'Qiymət');
     const due = addHours(s.due_at, hours);
     // Somebody may be booked into the room for the added time: ask first, as when the stay is written.
-    const booked = db.prepare(`SELECT guest_name, check_in FROM reservations
-      WHERE room_id = ? AND status = 'booked' AND check_in <= ? AND check_out > ? ORDER BY check_in LIMIT 1`)
-      .get(s.room_id, due.slice(0, 10), s.started_at.slice(0, 10));
-    if (booked && !body.force) {
-      throw new HttpError(409, `Otaq ${roomById(s.room_id).number} ${booked.check_in} tarixinə ${booked.guest_name} üçün bron edilib.`, 'room_reserved');
-    }
+    assertNotBooked(roomById(s.room_id), s.started_at, due, body.force);
     db.prepare('UPDATE stays SET due_at = ?, price = price + ? WHERE id = ?').run(due, add, s.id);
     logStayChanges(s, stayById(s.id), who(user));
-    payStay(s.id, { cash: money(body.cash, 'Nağd'), pos: money(body.pos, 'POS'), transfer: money(body.transfer, 'Köçürmə') }, user);
+    payStay(s.id, payment(body), user);
     return stayById(s.id);
   }));
 
-  route('POST', '/api/stays/:id/checkout', 'checkinout', ({ params, user }) => tx(() => {
+  // The guest moves to another room: the room they leave needs cleaning (unless it was never used, a wrong
+  // room picked at check-in), and the price may change with the room.
+  route('POST', '/api/stays/:id/move', 'checkinout', ({ params, body, user }) => tx(() => {
+    const s = stayById(int(params.id, 'id'));
+    if (s.status !== 'in') throw new HttpError(400, 'Yalnız oteldə olan qonağın otağını dəyişmək olar.');
+    const from = roomById(s.room_id);
+    const room = roomById(int(body.room_id, 'Otaq', { min: 1 }));
+    if (room.id === from.id) throw new HttpError(400, 'Qonaq onsuz da bu otaqdadır.');
+    const price = body.price === undefined || body.price === '' ? s.price : money(body.price, 'Qiymət');
+    if (price !== s.price || openShift()) assertOnDuty(user);
+    assertUsable(room, body.force);
+    assertNotBooked(room, nowStamp(), s.due_at, body.force);
+    db.prepare('UPDATE stays SET room_id = ?, price = ? WHERE id = ?').run(room.id, price, s.id);
+    if (!body.unused) db.prepare("UPDATE rooms SET housekeeping = 'dirty' WHERE id = ?").run(from.id);
+    logStayChange(s.id, who(user), 'room', from.number, room.number);
+    const after = stayById(s.id);
+    logStayChanges(s, after, who(user));
+    return { ...after, room_number: room.number };
+  }));
+
+  // What is still owed may be paid in the same step.
+  route('POST', '/api/stays/:id/checkout', 'checkinout', ({ params, body, user }) => tx(() => {
     const s = stayById(int(params.id, 'id'));
     if (s.status !== 'in') throw new HttpError(400, 'Qonaq artıq çıxış edib.');
+    const paid = payment(body);
+    if (paid.cash + paid.pos + paid.transfer > 0) {
+      requireOpenShift(user);
+      payStay(s.id, paid, user);
+    }
     db.prepare(`UPDATE stays SET status = 'out', ended_at = ?, ended_by = ? WHERE id = ?`).run(nowStamp(), who(user), s.id);
     db.prepare(`UPDATE rooms SET housekeeping = 'dirty' WHERE id = ?`).run(s.room_id);
     return stayById(s.id);

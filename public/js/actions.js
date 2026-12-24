@@ -171,7 +171,7 @@ export function openReservationForm({ reservation = null, room_id = null, check_
         try {
           saved = editing ? await put(`/reservations/${r.id}`, payload) : await post('/reservations', payload);
         } catch (e) {
-          if (!(await confirmBlacklisted(e))) return;
+          if (!(await confirmBlacklisted(e))) return false;
           const forced = { ...payload, force_blacklist: true };
           saved = editing ? await put(`/reservations/${r.id}`, forced) : await post('/reservations', forced);
         }
@@ -180,7 +180,7 @@ export function openReservationForm({ reservation = null, room_id = null, check_
         toast(editing ? 'Rezervasiya yeniləndi' : `Rezervasiya #${saved.id} yaradıldı — otaq ${saved.room_number}`);
         changed();
         if (!editing) location.hash = `#/reservations/${saved.id}`;
-      });
+      }, editing ? null : { name: 'reservation', title: 'Yeni rezervasiya', main: 'guest_name' });
     },
   });
 }

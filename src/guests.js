@@ -111,6 +111,33 @@ export function resolveGuest({ guest_id, name, phone = '', id_document = '', ema
   return g.id;
 }
 
+/**
+ * Reception corrects the name, phone or document on a 12-hour stay. Returns the guest the stay belongs to:
+ * - the new document or number is another known guest's → that guest;
+ * - otherwise it is a correction of the same guest (their only visit, or the name is unchanged): their record
+ *   is put right too, so the ID photos stay with them. A blacklisted guest's record is never rewritten here;
+ * - a different name on a guest who has been here before → a new guest.
+ * id_document undefined: not on the form.
+ */
+export function correctGuest(guestId, before, { name, phone, id_document }, by = '') {
+  const cur = guestId ? db.prepare('SELECT * FROM guests WHERE id = ?').get(guestId) : null;
+  const changedDoc = id_document !== undefined && id_document !== (cur?.id_document ?? '');
+  if (cur && name === before.guest_name && phone === before.phone && !changedDoc) return cur.id;
+  const match = findGuest({ phone, id_document, name });
+  if (!cur || (match && match.id !== cur.id)) return resolveGuest({ guest_id: match?.id, name, phone, id_document }, by);
+  if (cur.blacklisted) return cur.id;
+  const uses = db.prepare('SELECT (SELECT COUNT(*) FROM stays WHERE guest_id = ?) + (SELECT COUNT(*) FROM reservations WHERE guest_id = ?) AS n').get(cur.id, cur.id).n;
+  if (!match && uses > 1 && foldText(name) !== foldText(cur.name)) return resolveGuest({ name, phone, id_document }, by);
+  const next = {
+    name: uses <= 1 ? name : cur.name,
+    phone: phone !== before.phone && (phone || uses <= 1) ? phone : cur.phone,
+    doc: changedDoc ? id_document : cur.id_document,
+  };
+  db.prepare('UPDATE guests SET name = ?, name_key = ?, phone = ?, phone_key = ?, id_document = ?, doc_key = ? WHERE id = ?')
+    .run(next.name, foldText(next.name), next.phone, phoneKey(next.phone), next.doc, docKey(next.doc), cur.id);
+  return cur.id;
+}
+
 /** A guest becomes regular (DM) by themselves on this visit: no button for it at reception. */
 export const DM_VISITS = 3;
 

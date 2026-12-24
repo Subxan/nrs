@@ -1,5 +1,5 @@
 // Finding a returning guest while filling in a 12-hour stay or a reservation.
-// Typing at least 2 letters of a name, or 3 digits of a phone / document number, lists matching guests
+// Typing at least 3 letters of a name, or 3 digits of a phone / document number, lists matching guests
 // (at most 8, never the whole base). Picking one fills the form and shows what reception should know:
 // which visit this is, DM, a blacklist warning with its reason, and the guest's note.
 import { get } from './api.js';
@@ -96,22 +96,48 @@ export function attachGuestPicker(form, { onPick } = {}) {
     menu.hidden = false;
     place();
   };
+  // Answers of this form: a longer text is looked up among the guests the shorter one found (or did not find),
+  // so typing a new guest's name asks the server once, not at every letter.
+  const asked = new Map(); // "field|text" → promise of guests
+  // Compared the way the server does (foldText, phonePart in src/): "resul" finds "Rəsul", "055…" finds "+994 55…".
+  const fold = (n) => nameKey(n).replace(/[əıöüşçğ]/g, (c) => 'eiouscg'['əıöüşçğ'.indexOf(c)]);
+  const digits = (p) => String(p || '').replace(/\D/g, '').replace(/^(00994|994|0)/, '');
+  const keyOf = (input) => (input.name === 'phone' ? digits : input.name === 'id_document' ? docKey : fold);
+  async function lookup(input) {
+    const key = keyOf(input);
+    const q = input.value.trim();
+    const k = key(q);
+    for (let n = k.length; n >= 3; n--) {
+      const before = asked.get(`${input.name}|${k.slice(0, n)}`);
+      const list = before && await before.catch(() => null);
+      // 8 is the most the server sends: there may be more, ask again.
+      if (!list || (n < k.length && list.length >= 8)) continue;
+      return n === k.length ? list : list.filter((g) => [fold(q) && fold(g.name).includes(fold(q)),
+        digits(q).length >= 3 && digits(g.phone).includes(digits(q)), docKey(q).length >= 3 && docKey(g.id_document).includes(docKey(q))].some(Boolean));
+    }
+    const answer = get(`/guests/lookup?q=${encodeURIComponent(q)}`);
+    if (k.length >= 3) {
+      asked.set(`${input.name}|${k}`, answer);
+      answer.catch(() => asked.delete(`${input.name}|${k}`));
+    }
+    return answer;
+  }
   const search = (input) => {
     clearTimeout(timer);
     const q = input.value.trim();
     const digits = q.replace(/\D/g, '');
-    const enough = input.name === 'guest_name' ? q.length >= 2 : (digits.length >= 3 || q.length >= 3);
+    const enough = input.name === 'guest_name' ? q.length >= 3 : (digits.length >= 3 || q.length >= 3);
     if (!enough) { found = []; return hide(); }
     timer = setTimeout(async () => {
       const mine = ++seq;
       let res;
-      try { res = await get(`/guests/lookup?q=${encodeURIComponent(q)}`); } catch { return; }
+      try { res = await lookup(input); } catch { return; }
       if (mine !== seq || document.activeElement !== input) return;
       found = res;
       owner = input;
       active = -1;
       render();
-    }, 200);
+    }, 400);
   };
   const declined = new Set(); // guests reception said "Başqa qonaqdır" to: not picked automatically again
   let before = null; // the form as typed, before an automatic pick filled it ("Başqa qonaqdır" puts it back)
@@ -175,7 +201,7 @@ export function attachGuestPicker(form, { onPick } = {}) {
     if (picked || input.value.trim().length < 3) return;
     const typed = input.value;
     let res;
-    try { res = await get(`/guests/lookup?q=${encodeURIComponent(input.value.trim())}`); } catch { return; }
+    try { res = await lookup(input); } catch { return; }
     if (picked || input.value !== typed || !form.isConnected) return;
     const g = exactGuest(input, res);
     if (!g || declined.has(g.id)) return;

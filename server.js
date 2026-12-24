@@ -83,7 +83,19 @@ async function versionedIndex(html) {
   return html.replace(/(\s(?:src|href)=")\/(js|css|img)\//g, `$1/v/${v}/$2/`);
 }
 
+/** The files the page needs, for sw.js to keep them (the program then opens without internet too). */
+async function shellList() {
+  const all = await fs.readdir(PUBLIC, { recursive: true, withFileTypes: true });
+  const files = all.filter((e) => e.isFile()).map((e) => `/${path.relative(PUBLIC, path.join(e.parentPath, e.name)).split(path.sep).join('/')}`)
+    .filter((f) => /^\/(js|css|img)\//.test(f) && !/\/tel\.\w+$/.test(f)).sort();
+  return { version: await assetVersion(), files };
+}
+
 async function serveStatic(res, pathname) {
+  if (pathname === '/shell.json') {
+    const list = JSON.stringify(await shellList());
+    return res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...NO_STORE }).end(list);
+  }
   let rel;
   try { rel = decodeURIComponent(pathname); } catch { rel = '/'; }
   if (rel === '/') rel = '/index.html';

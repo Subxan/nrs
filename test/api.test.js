@@ -175,3 +175,22 @@ test('the page links its files under a version, so browsers never run old files 
   assert.equal(plain.headers.get('cache-control'), 'no-cache');
   assert.equal((await fetch(`http://127.0.0.1:${PORT}/v/${m[1]}/../../server.js`)).status === 200, false);
 });
+
+test('the list of files kept for opening without internet is complete and current', async () => {
+  const at = `http://127.0.0.1:${PORT}`;
+  const { version, files } = await (await fetch(`${at}/shell.json`)).json();
+  const html = await (await fetch(`${at}/`)).text();
+  assert.ok(html.includes(`/v/${version}/js/app.js`), 'same version as the page');
+  for (const f of files) assert.equal((await fetch(`${at}/v/${version}${f}`)).status, 200, f);
+  // Every module reached from app.js is in the list, or the program would not start offline.
+  const seen = new Set();
+  const walk = async (f) => {
+    if (seen.has(f)) return;
+    seen.add(f);
+    assert.ok(files.includes(f), `${f} is kept`);
+    const code = await (await fetch(at + f)).text();
+    for (const m of code.matchAll(/from '(\.[^']+)'/g)) await walk(new URL(m[1], at + f).pathname);
+  };
+  await walk('/js/app.js');
+  assert.ok(seen.size > 20);
+});
