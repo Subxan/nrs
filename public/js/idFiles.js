@@ -67,6 +67,7 @@ export function wireFileField(root) {
     get count() { return pending.length; },
     async upload(guestId, link = {}) {
       await phone?.stop(); // a photo sent just before "Yadda saxla" is still taken
+      if (pending.length && !guestId) toast('Şəkil internetsiz saxlanmır. İnternet qayıdanda qonağın adına basıb əlavə edin', 'error');
       if (!pending.length || !guestId) return;
       let failed = 0;
       for (const f of pending) {

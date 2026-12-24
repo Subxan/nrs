@@ -1,8 +1,7 @@
 import { db, tx, getSettings, setSetting } from './db.js';
 import {
   HttpError, today, nowStamp, addDays, nightsBetween,
-  str, int, date, oneOf, foldText, limited,
-} from './util.js';
+  str, int, date, oneOf, foldText, limited, withClock, writtenAt, isStamp } from './util.js';
 import {
   authEnabled, checkLogin, createSession, currentUser, destroySession, sessionCookie,
   clientKey, accountKey, assertNotLocked, recordFailure, clearFailures,
@@ -16,7 +15,7 @@ import { registerFileRoutes, filesOfReservation, RawFile, MAX_FILE } from './fil
 import { registerPhoneRoutes, handlePhone } from './phone.js';
 import { registerBackupRoutes, Download } from './backup.js';
 import { replay, remember } from './idempotency.js';
-import { registerShiftRoutes, currentShiftId, activeStays, roomOccupant, addHours, hourRate, assertOnDuty, ROOM } from './shifts.js';
+import { registerShiftRoutes, currentShiftId, openShift, activeStays, roomOccupant, addHours, hourRate, assertOnDuty, ROOM } from './shifts.js';
 
 // ---------------------------------------------------------------- router
 // Patterns like '/api/rooms/:id' are matched segment by segment. Each route names the permission it needs:
@@ -39,6 +38,21 @@ function matchRoute(parts, pathParts) {
     } else if (parts[i] !== pathParts[i]) return null;
   }
   return params;
+}
+
+// What reception may write without internet (public/js/outbox.js): sent later with the time it happened.
+const OFFLINE = /^\/api\/(stays(\/\d+\/(pay|extend|checkout))?|shift\/(restaurant|expense|wage))$/;
+function happenedAt(req, path) {
+  const at = req.headers['x-happened-at'];
+  if (!at || req.method !== 'POST' || !OFFLINE.test(path)) return null;
+  if (!isStamp(at)) throw new HttpError(400, 'Yazının vaxtı düzgün deyil');
+  // The drawer of a closed shift has been counted: nothing is added to it afterwards.
+  const shift = openShift();
+  if (shift && at < shift.opened_at.slice(0, 16)) {
+    throw new HttpError(409, `Bu yazı (${at}) indiki növbə açılmazdan əvvələ aiddir, o növbənin kassası artıq sayılıb.`, 'old_shift');
+  }
+  const now = nowStamp();
+  return at < now ? at : null; // a computer whose clock is ahead
 }
 
 export async function handleApi(req, res, url) {
@@ -70,7 +84,9 @@ export async function handleApi(req, res, url) {
     const key = req.method === 'POST' ? req.headers['idempotency-key'] : null;
     const done = key && replay(key, user, url.pathname);
     if (done) return send(200, done);
-    const result = await found.r.handler({ params: found.params, query, body, user });
+    const at = happenedAt(req, url.pathname);
+    const run = () => found.r.handler({ params: found.params, query, body, user });
+    const result = at ? withClock(at, run) : await run();
     if (key) remember(key, user, url.pathname, result ?? { ok: true });
     if (result instanceof Download) return await result.sendTo(res);
     if (result instanceof RawFile) {
@@ -453,10 +469,10 @@ function folioBalance(id) {
 function insertTx({ reservation_id = null, type, category = '', description = '', amount, method = '', date: d, by = '',
   stay_id = null, staff_id = null }) {
   return db.prepare(`INSERT INTO transactions(reservation_id, type, category, description, amount, method, date, created_by,
-                       shift_id, stay_id, staff_id)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                       shift_id, stay_id, staff_id, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now','localtime')))`)
     .run(reservation_id, type, category, description, amount, method, d || today(), by,
-      currentShiftId(), stay_id, staff_id).lastInsertRowid;
+      currentShiftId(), stay_id, staff_id, writtenAt()).lastInsertRowid;
 }
 
 route('GET', '/api/reservations', 'reservations.view', ({ query }) => {

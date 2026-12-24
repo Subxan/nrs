@@ -2,7 +2,7 @@
 // - pressed twice quickly: the second press waits for the first one's answer;
 // - the connection dropped and the same form is sent again within a few minutes: it has the same key.
 // - sent again much later from the same form or its draft: keepKey() carries the key over.
-import { checkNet, setDown, watchSlow, net } from './net.js';
+import { checkNet, watchSlow, net } from './net.js';
 
 const pending = new Map(); // path + contents → { key, at, promise }
 const newKey = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -21,13 +21,13 @@ function fingerprint(s) {
 export function keepKey(retry) {
   if (retry && !pending.get(retry.id)?.promise) pending.set(retry.id, { key: retry.key, at: Date.now() });
 }
-function sendOnce(path, body) {
+export function sendOnce(path, body, timeout) {
   const id = fingerprint(`${path}\n${JSON.stringify(body)}`);
   const known = pending.get(id);
   if (known?.promise) return known.promise;
   const entry = known && Date.now() - known.at < 5 * 60000 ? known : { key: newKey(), at: Date.now() };
   pending.set(id, entry);
-  entry.promise = api(path, { method: 'POST', body, key: entry.key }).then(
+  entry.promise = api(path, { method: 'POST', body, key: entry.key, timeout }).then(
     (data) => { pending.delete(id); return data; },
     (e) => {
       // A clear answer from the app ends it; no answer, or the hosting's own error, may still have been written.
@@ -39,7 +39,7 @@ function sendOnce(path, body) {
 }
 
 /** No answer (or not the app's own answer): said in words the desk understands; checks the connection. */
-function noAnswer(method, status) {
+export function noAnswer(method, status) {
   checkNet();
   const err = new Error(method === 'GET' ? 'İnternet yoxdur və ya çox zəifdir'
     : 'İnternetə görə cavab gəlmədi. Yazdıqlarınız qalır: internet qayıdanda düyməni yenidən basın, iki dəfə yazılmayacaq.');
@@ -48,7 +48,9 @@ function noAnswer(method, status) {
   return err;
 }
 
-export async function api(path, { method = 'GET', body, key } = {}) {
+/** timeout: ms to wait; happened: when an entry written without internet took place (see outbox.js). */
+export async function api(path, { method = 'GET', body, key, timeout, happened } = {}) {
+  if (net.down) throw noAnswer(method); // known already: answer at once, net.js keeps checking
   const text = body ? JSON.stringify(body) : undefined;
   const big = text?.length > 50000; // a photo: takes its time on a weak connection
   const done = big ? () => {} : watchSlow();
@@ -56,16 +58,16 @@ export async function api(path, { method = 'GET', body, key } = {}) {
   try {
     res = await fetch('/api' + path, {
       method,
-      headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}) },
+      headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}),
+        ...(happened ? { 'X-Happened-At': happened } : {}) },
       body: text,
-      signal: AbortSignal.timeout(big ? 180000 : method === 'GET' ? 25000 : 60000),
+      signal: AbortSignal.any([net.cut.signal, AbortSignal.timeout(timeout || (big ? 180000 : method === 'GET' ? 25000 : 60000))]),
     });
     data = await res.json();
   } catch {
     if (!res || res.ok || res.status >= 500) throw noAnswer(method, res && !res.ok ? res.status : 0);
     data = {};
   } finally { done(); }
-  if (net.down) setDown(false);
   if (!res.ok) {
     // Session expired or logged out elsewhere: show the login screen.
     if (res.status === 401 && data.code === 'unauthorized') window.dispatchEvent(new Event('auth-required'));
@@ -81,7 +83,6 @@ export async function api(path, { method = 'GET', body, key } = {}) {
   return data;
 }
 
-export const get = (p) => api(p);
-export const post = (p, body = {}) => sendOnce(p, body);
+export { get, post } from './outbox.js'; // with the answers and entries kept for working without internet
 export const put = (p, body) => api(p, { method: 'PUT', body });
 export const del = (p) => api(p, { method: 'DELETE' });

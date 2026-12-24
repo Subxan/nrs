@@ -9,7 +9,7 @@
 import { disconnectPhoneOf } from './phone.js';
 import { readinessAlerts, readinessText } from './readiness.js';
 import { db, tx, getSettings } from './db.js';
-import { HttpError, nowStamp, str, int, oneOf } from './util.js';
+import { HttpError, nowStamp, writtenAt, str, int, oneOf } from './util.js';
 import { can } from './auth.js';
 import { initGuests, resolveGuest, assertNotBlacklisted, autoRegular, correctGuest, guestSummary } from './guests.js';
 import { filesOfGuest, isReception } from './files.js';
@@ -571,10 +571,10 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const pos = money(body.pos, 'POS');
     const transfer = money(body.transfer, 'Köçürmə');
     const { lastInsertRowid } = db.prepare(`
-      INSERT INTO stays(shift_id, room_id, guest_name, phone, regular, persons, started_at, due_at, price, notes, created_by, guest_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      INSERT INTO stays(shift_id, room_id, guest_name, phone, regular, persons, started_at, due_at, price, notes, created_by, guest_id, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now','localtime')))`)
       .run(shift.id, room.id, guest_name, phone, regular,
-        int(body.persons, 'Nəfər', { min: 1, max: 20, def: 1 }), started, due, price, str(body.notes, 500), who(user), guest_id);
+        int(body.persons, 'Nəfər', { min: 1, max: 20, def: 1 }), started, due, price, str(body.notes, 500), who(user), guest_id, writtenAt());
     const id = Number(lastInsertRowid);
     autoRegular(guest_id); // the 3rd visit makes the guest DM
     payStay(id, { cash, pos, transfer }, user);

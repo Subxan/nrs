@@ -1,7 +1,7 @@
 // Is the server reachable? One failed request may be a blip (or a page being closed), so a failure is checked
 // with a small request first; while the connection is down that check repeats every few seconds.
 // Fires "net-change" on window whenever net.down or net.slow changes.
-export const net = { down: false, slow: 0 };
+export const net = { down: false, slow: 0, cut: new AbortController() }; // cut: ends the requests still hanging when the connection drops
 const EVERY = 5000;
 let timer; let checking = null;
 
@@ -11,6 +11,7 @@ export function setDown(down) {
   if (down) timer = setTimeout(checkNet, EVERY);
   if (net.down === down) return;
   net.down = down;
+  if (down) net.cut.abort(); else net.cut = new AbortController();
   changed();
 }
 

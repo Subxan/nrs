@@ -512,6 +512,9 @@ export function handleForm(form, submit, draft = null) {
     const btn = form.querySelector('button[type=submit], button:not([type])');
     if (errorBox) errorBox.hidden = true;
     btn && (btn.disabled = true);
+    // A weak connection: say what the grey button is waiting for.
+    const label = btn?.innerHTML;
+    const busy = setTimeout(() => { if (btn) btn.textContent = 'Göndərilir…'; }, 1000);
     try {
       keepKey(kept?.retry || retry);
       if ((await submit(Object.fromEntries(new FormData(form)))) !== false) kept?.saved();
@@ -520,6 +523,8 @@ export function handleForm(form, submit, draft = null) {
       if (err.retry) kept?.failed(err.retry); else if (kept) kept.retry = null;
       if (errorBox) { errorBox.textContent = err.message; errorBox.hidden = false; } else toast(err.message, 'error');
     } finally {
+      clearTimeout(busy);
+      if (btn && btn.textContent === 'Göndərilir…') btn.innerHTML = label;
       btn && (btn.disabled = false);
     }
   });

@@ -125,7 +125,7 @@ async function roomPanel(r, date, todayStr) {
   const guests = can('reservations.view');
   const desk = can('checkinout');
   const upcoming = guests
-    ? (await get(`/reservations?status=booked,checked_in&from=${todayStr}`)).filter((x) => x.room_id === r.id).slice(0, 5)
+    ? (await get(`/reservations?status=booked,checked_in&from=${todayStr}`).catch((e) => { if (e.network) return []; throw e; })).filter((x) => x.room_id === r.id).slice(0, 5)
     : [];
   const isToday = date === todayStr;
   // Without permission to see guests, the map only says when the room is taken.

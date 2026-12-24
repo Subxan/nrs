@@ -10,12 +10,28 @@ const pad = (n) => String(n).padStart(2, '0');
 
 const localDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-export const today = () => localDate(new Date());
+/**
+ * An entry written while the hotel had no internet arrives later, but belongs to the minute it happened:
+ * inside withClock() the app's clock shows that minute. fn must finish at once (no waiting inside).
+ */
+let clock = null;
+export function withClock(stamp, fn) {
+  clock = stamp;
+  try { return fn(); } finally { clock = null; }
+}
+/** For the created_at columns: null = the database's own clock. */
+export const writtenAt = () => (clock ? `${clock}:00` : null);
+
+export const today = () => (clock ? clock.slice(0, 10) : localDate(new Date()));
 
 export function nowStamp() {
+  if (clock) return clock;
   const d = new Date();
   return `${localDate(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+
+/** "YYYY-MM-DD HH:MM" */
+export const isStamp = (s) => /^\d{4}-\d{2}-\d{2} ([01]\d|2[0-3]):[0-5]\d$/.test(s) && isDate(s.slice(0, 10));
 
 export function isDate(s) {
   if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;

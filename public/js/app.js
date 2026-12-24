@@ -1,5 +1,5 @@
 import { get, post } from './api.js';
-import { settings, session, can, esc, toast, showAlert, handleForm, openModal, enhanceDates, startPagers, staffNames } from './ui.js';
+import { settings, session, can, esc, toast, showAlert, confirmDialog, handleForm, openModal, enhanceDates, startPagers, staffNames } from './ui.js';
 import { openReservationForm } from './actions.js';
 import { initTheme } from './theme.js';
 import { frontDesk } from './views/frontdesk.js';
@@ -14,7 +14,8 @@ import { shiftReportPage } from './views/shiftReport.js';
 import { startAlerts } from './alerts.js';
 import { net } from './net.js';
 import { clearDrafts, draftsFor } from './draft.js';
-import { offlinePage, clearSnapshot } from './offline.js';
+import { offlinePage, drawBar, waitingCount } from './offline.js';
+import { clearKept, flush } from './outbox.js';
 import { startIcons, icon } from './icons.js';
 import { dashboardPage } from './views/dashboard.js';
 import { guestsPage } from './views/guests.js';
@@ -139,7 +140,8 @@ const loggedOut = () => document.body.classList.contains('logged-out');
 function showLogin(hotelName = settings.hotel_name) {
   document.querySelectorAll('.modal-backdrop').forEach((m) => m.remove());
   document.body.classList.add('logged-out');
-  clearSnapshot(); // guests' names don't stay on a computer nobody is signed in to
+  clearKept(); // guests' names don't stay on a computer nobody is signed in to
+  drawBar();
   renderId++; // cancel any page that is still loading
   view.innerHTML = `
     <div class="login-wrap">
@@ -182,6 +184,8 @@ async function start() {
   if (can('finance') && ['', '#', '#/'].includes(location.hash)) history.replaceState(null, '', '#/dashboard');
   render();
   startAlerts();
+  drawBar();
+  flush().catch(() => {}); // written without internet before a refresh
   const left = draftsFor(me.user?.id);
   if (left.length) showAlert('Yarımçıq qalan forma var. Həmin formanı açanda bərpa edə bilərsiniz', left.map((d) => `${d.title} · ${d.label}`), 12000);
 }
@@ -198,6 +202,10 @@ function boot() {
     view.innerHTML = `<div class="page"><div class="error-box">Serverə qoşulmaq alınmadı: ${esc(e.message)}</div></div>`;
   });
 }
+window.addEventListener('outbox-sent', (e) => {
+  toast(`${e.detail} yazı bazaya düşdü`);
+  window.dispatchEvent(new Event('data-changed'));
+});
 let wasDown = false;
 window.addEventListener('net-change', () => {
   if (net.down) { wasDown = true; return; }
@@ -206,11 +214,12 @@ window.addEventListener('net-change', () => {
   wasDown = false;
   if (loggedOut()) return;
   toast('İnternet qayıtdı');
-  if (offlineShown) render(); else window.dispatchEvent(new Event('data-changed'));
+  // First what was written meanwhile, then the page with everything in it.
+  flush().catch(() => 0).then((n) => { if (!n) window.dispatchEvent(new Event('data-changed')); });
 });
 
 window.addEventListener('hashchange', () => booted && !loggedOut() && render());
-window.addEventListener('data-changed', () => booted && !loggedOut() && !net.down && render());
+window.addEventListener('data-changed', () => booted && !loggedOut() && render());
 window.addEventListener('auth-required', () => !loggedOut() && showLogin());
 // The account menu above the user card: theme, password, log out. The chevron turns when it opens.
 const userCard = document.getElementById('user-card');
@@ -247,6 +256,9 @@ document.addEventListener('keydown', (e) => {
 });
 document.getElementById('change-pass').addEventListener('click', changeOwnPassword);
 document.getElementById('logout').addEventListener('click', async () => {
+  const n = waitingCount();
+  if (n && !(await confirmDialog(`${n} yazı hələ bazaya düşməyib. Çıxsanız itməyəcək, amma yalnız siz bu kompüterdə yenidən daxil olanda göndəriləcək.`,
+    { title: 'Göndərilməmiş yazılar var', icon: 'alert', tone: 'warn', ok: 'Yenə də çıx' }))) return;
   clearDrafts();
   await post('/auth/logout').catch((e) => { if (e.network) localStorage.setItem(LOGOUT, '1'); });
   showLogin();

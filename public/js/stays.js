@@ -1,8 +1,10 @@
 // Dialogs for the shift sheet: 12-hour stays, restaurant, expenses, wages, opening and closing the shift.
 // Used by the Növbə page and the room map. After a change they fire "data-changed" so the page re-renders.
 import { get, post, put } from './api.js';
+import { net } from './net.js';
+import { outbox } from './outbox.js';
 import {
-  esc, money, toCents, fromCents, timeOf, fmtShort, fmtStamp, openModal, confirmDialog, confirmDetails, handleForm, toast, options,
+  esc, money, toCents, fromCents, timeOf, fmtShort, fmtStamp, openModal, confirmDialog, confirmDetails, handleForm, toast, showAlert, options,
   SHIFT_METHODS, SHIFT_EXPENSE_CATEGORIES, settings, can, personName, nowStamp, moneyInput, today, addDays, fromDmy,
 } from './ui.js';
 import { attachGuestPicker, confirmBlacklisted } from './guestPicker.js';
@@ -481,8 +483,8 @@ export async function openStayDetails(stayId) {
     subtitle: `${fmtStamp(s.started_at)} → ${fmtStamp(s.ended_at || s.due_at)}${s.status === 'void' ? ' · ləğv edilib' : ''}`,
     body: `
       ${desk ? `<div class="btn-row stay-acts">
-        ${act('edit', 'user', 'Düzəliş')}
-        ${s.status === 'in' ? act('move', 'swap', 'Otağı dəyiş') + act('extend', 'clock', 'Uzat') : ''}
+        ${s.offline ? '' : act('edit', 'user', 'Düzəliş')}
+        ${s.status === 'in' ? (s.offline ? '' : act('move', 'swap', 'Otağı dəyiş')) + act('extend', 'clock', 'Uzat') : ''}
         ${s.due > 0 ? act('pay', 'cash', 'Ödə') : ''}
         ${s.status === 'in' ? act('out', 'logout', 'Çıxış') : ''}</div>` : ''}
       ${g ? `${g.blacklisted ? `<div class="alert warn">${icon('ban')}<div><strong>Qara siyahıdadır</strong><div>${esc(g.blacklist_reason)}</div></div></div>` : ''}
@@ -499,10 +501,11 @@ export async function openStayDetails(stayId) {
         <div class="ctile"><div class="ct-label">${icon('utensils')} Sifarişlər</div><div class="ct-value">${money(s.restaurant)}</div><div class="ct-line">${orders.filter((t) => !t.voided).length} sifariş</div></div>
         <div class="ctile"><div class="ct-label">${icon('cash')} Cəmi</div><div class="ct-value">${money(s.room_paid + s.restaurant)}</div><div class="ct-line">${s.persons} nəfər</div></div>
       </div>
+      ${s.offline ? `<p class="hint">${icon('info')} İnternet olmadan yalnız ümumi məlumat görünür. Telefon, vəsiqə, düzəliş və ödənişlərin siyahısı internet qayıdanda açılacaq.</p>` : `
       <h4>${icon('utensils')} Sifarişlər</h4>
       ${table(orders, 'Bu qonaq heç nə sifariş etməyib.')}
       <h4>${icon('door')} Otaq ödənişləri</h4>
-      ${table(room, 'Otaq üçün ödəniş yazılmayıb.')}
+      ${table(room, 'Otaq üçün ödəniş yazılmayıb.')}`}
       ${s.changes?.length ? `<h4>${icon('clock')} Dəyişikliklər</h4><ul class="change-list">${s.changes.map((c) => `
         <li><span class="muted">${fmtStamp(c.at)}</span> <strong>${esc(personName(c.by) || '—')}</strong>
           ${STAY_CHANGE[c.field] || esc(c.field)}: ${stayChangeValue(c.field, c.old_value)} → ${stayChangeValue(c.field, c.new_value)}</li>`).join('')}</ul>` : ''}
@@ -696,6 +699,9 @@ export function takeoverDialog(shift) {
 }
 
 export function closeShiftDialog(summary) {
+  // The drawer is counted against what the server has: everything written must be there first.
+  if (net.down) return showAlert('Növbəni bağlamaq üçün internet lazımdır');
+  if (outbox().mine.length) return showAlert('Əvvəlcə gözləyən yazılar bazaya düşməlidir. Aşağıdakı zolaqda "Bax" düyməsinə basın');
   const blind = summary.expected_cash == null;
   openModal({
     title: 'Növbəni bağla',

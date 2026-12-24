@@ -134,6 +134,8 @@ export function leftText(min) {
   return min < 0 ? `vaxtı ${t} keçib` : `${t} qalıb`;
 }
 
+/** Written without internet, not in the database yet. */
+const waitBadge = (x) => (x.pending ? ' <span class="badge wait-badge" title="Hələ yalnız bu kompüterdədir, internet qayıdanda bazaya düşəcək">gözləyir</span>' : '');
 /** The previous shift's handover note and the 12-hour guests still in the hotel. */
 const ref = (g) => `data-id="${g.id}"${g.booked ? ' data-booked' : ''}`;
 function handoverHtml(data, live) {
@@ -163,7 +165,7 @@ function handoverHtml(data, live) {
           <div class="inroom-head">
             <span class="room-chip st-occupied">${esc(g.room_number)}</span>
             <div class="inroom-who">${g.booked && !can('reservations.view') ? `<strong>${esc(g.guest_name)}</strong>`
-                : `<button type="button" class="link-name" data-hact="details" ${ref(g)} title="Qonağın məlumatları, vəsiqəsi, ödənişləri">${esc(g.guest_name)}</button>`}${g.regular ? ' <span class="badge dm-badge" title="Daimi müştəri — tez-tez gələn qonaq">DM</span>' : ''}
+                : `<button type="button" class="link-name" data-hact="details" ${ref(g)} title="Qonağın məlumatları, vəsiqəsi, ödənişləri">${esc(g.guest_name)}</button>`}${g.regular ? ' <span class="badge dm-badge" title="Daimi müştəri — tez-tez gələn qonaq">DM</span>' : ''}${waitBadge(g)}
               <span class="muted">${g.booked ? `${fmtStamp(g.started_at)} → ${fmtStamp(g.due_at)} · rezervasiya` : `${timeOf(g.started_at)} → ${fmtStamp(g.due_at)}`}</span></div>
           </div>
           <div class="inroom-bar" title="${done}% keçib"><i style="width:${done}%"></i></div>
@@ -245,7 +247,7 @@ function sheetView(el, data, rooms, { live }) {
           <td class="num">${x.method !== 'cash' ? cell(x.amount) : ''}</td>
           <td class="num strong">${cell(x.amount)}</td>
           <td></td>
-          <td class="actions noprint">${cashier && !x.voided ? `<button class="icon-btn" title="Ləğv et" data-void-tx="${x.id}">×</button>` : ''}</td>
+          <td class="actions noprint">${waitBadge(x)}${cashier && !x.voided && !x.pending ? `<button class="icon-btn" title="Ləğv et" data-void-tx="${x.id}">×</button>` : ''}</td>
         </tr>`;
     }
     const overdue = x.status === 'in' && x.due_at <= now;
@@ -257,7 +259,7 @@ function sheetView(el, data, rooms, { live }) {
     return `
       <tr class="${x.status === 'void' ? 'voided' : ''} ${overdue ? 'overdue' : ''}">
         <td class="muted">${i + 1}</td>
-        <td><button type="button" class="link-name" data-act="details" data-id="${x.id}" title="Qonağın məlumatları, vəsiqəsi, ödənişləri və sifarişləri">${esc(x.guest_name)}</button>${x.orders?.length ? ` <button type="button" class="order-pill" data-act="details" data-id="${x.id}" title="Nə sifariş edib">${icon('utensils')}${x.orders.length}</button>` : ''}${x.earlier_shift ? ' <span class="muted" title="Əvvəlki növbədə giriş edib">· əvvəlki növbə</span>' : ''}${x.notes ? `<div class="muted small">${esc(x.notes)}</div>` : ''}</td>
+        <td><button type="button" class="link-name" data-act="details" data-id="${x.id}" title="Qonağın məlumatları, vəsiqəsi, ödənişləri və sifarişləri">${esc(x.guest_name)}</button>${x.orders?.length ? ` <button type="button" class="order-pill" data-act="details" data-id="${x.id}" title="Nə sifariş edib">${icon('utensils')}${x.orders.length}</button>` : ''}${waitBadge(x)}${x.earlier_shift ? ' <span class="muted" title="Əvvəlki növbədə giriş edib">· əvvəlki növbə</span>' : ''}${x.notes ? `<div class="muted small">${esc(x.notes)}</div>` : ''}</td>
         <td class="num">${x.persons}</td>
         <td>${x.regular ? '<span class="badge dm-badge" title="Daimi müştəri — tez-tez gələn qonaq">DM</span> ' : ''}${phone}</td>
         <td class="nowrap">${x.earlier_shift ? fmtShort(x.started_at.slice(0, 10)) + ' ' : ''}${timeOf(x.started_at)} → ${out}</td>
@@ -271,8 +273,8 @@ function sheetView(el, data, rooms, { live }) {
         <td class="actions noprint">${desk && x.status !== 'void' ? `
           ${x.due > 0 ? `<button class="btn small" data-act="pay" data-id="${x.id}">Ödə</button>` : ''}
           ${cashier ? `<button class="btn small ghost" data-act="res" data-id="${x.id}" title="Restoran">+Res</button>` : ''}
-          <button class="icon-btn" title="Düzəliş" data-act="edit" data-id="${x.id}">✎</button>
-          <button class="icon-btn" title="Ləğv et" data-act="void" data-id="${x.id}">×</button>` : ''}</td>
+          ${x.pending ? '' : `<button class="icon-btn" title="Düzəliş" data-act="edit" data-id="${x.id}">✎</button>
+          <button class="icon-btn" title="Ləğv et" data-act="void" data-id="${x.id}">×</button>`}` : ''}</td>
       </tr>`;
   };
 
@@ -288,7 +290,7 @@ function sheetView(el, data, rooms, { live }) {
         <div class="grow"><div class="name">${esc(t.description || t.category)}</div>
           <div class="meta">${[t.category !== label ? esc(t.category) : '', SHIFT_METHODS[t.method] || '', whoText(t)].filter(Boolean).join(' · ')}</div></div>
         <strong class="num">${money(t.amount)}</strong>
-        ${cashier && !t.voided ? `<button class="icon-btn noprint" title="Ləğv et" data-void-tx="${t.id}">×</button>` : ''}
+        ${waitBadge(t)}${cashier && !t.voided && !t.pending ? `<button class="icon-btn noprint" title="Ləğv et" data-void-tx="${t.id}">×</button>` : ''}
       </li>`).join('')}</ul>`;
 
   el.innerHTML = `

@@ -4,7 +4,7 @@ import { get } from './api.js';
 import { esc, can, timeOf, nowStamp } from './ui.js';
 import { openStayExtend, checkoutStay } from './stays.js';
 import { setHousekeeping } from './actions.js';
-import { saveSnapshot } from './offline.js';
+import { refreshKept } from './outbox.js';
 
 const SOON = 15; // minutes
 const seen = new Set(JSON.parse(sessionStorage.getItem('alerts-seen') || '[]'));
@@ -148,7 +148,7 @@ async function check() {
   checkRooms();
   if (loggedOut() || !can('checkinout')) return;
   let data;
-  try { data = await get('/stays/active'); saveSnapshot(); } catch (e) {
+  try { data = await get('/stays/active'); refreshKept(); } catch (e) {
     if (!e.network) return;
     data = { stays: lastStays, now: nowStamp() }; // no internet: the times are known, keep warning
   }
