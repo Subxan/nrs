@@ -73,6 +73,7 @@ export async function reservationDetail(el, ctx) {
             <dt>Telefon</dt><dd>${r.phone ? `<a href="tel:${esc(r.phone)}">${esc(r.phone)}</a>` : '<span class="muted">—</span>'}</dd>
             <dt>E-poçt</dt><dd>${r.email ? `<a href="mailto:${esc(r.email)}">${esc(r.email)}</a>` : '<span class="muted">—</span>'}</dd>
             <dt>Şəxsiyyət / pasport</dt><dd>${esc(r.id_document) || '<span class="muted">—</span>'}</dd>
+            <dt>FİN</dt><dd>${esc(r.fin) || '<span class="muted">—</span>'}</dd>
             <dt>Bron tarixi</dt><dd>${esc(r.created_at.slice(0, 16))}</dd>
           </dl>
           ${auditHtml(r)}

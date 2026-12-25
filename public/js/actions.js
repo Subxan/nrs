@@ -8,6 +8,7 @@ import {
 
 import { attachGuestPicker, confirmBlacklisted } from './guestPicker.js';
 import { icon } from './icons.js';
+import { phoneInput } from './phoneField.js';
 import { fileField, wireFileField } from './idFiles.js';
 
 export const changed = () => window.dispatchEvent(new Event('data-changed'));
@@ -30,10 +31,11 @@ export function openReservationForm({ reservation = null, room_id = null, check_
         <div class="grid-2">
           <label class="field"><span>Ad Soyad *</span><input name="guest_name" required value="${esc(r.guest_name)}" autocomplete="off"></label>
           <label class="field"><span>Mənbə</span><select name="source"><option value="">— seçin —</option>${options(SOURCES, r.source || (editing ? '' : 'Birbaşa'))}</select></label>
-          <label class="field"><span>Telefon</span><input name="phone" value="${esc(r.phone)}" autocomplete="off" inputmode="tel"></label>
+          <div class="field"><span>Telefon</span>${phoneInput(r.phone)}</div>
           <label class="field"><span>Şəxsiyyət vəsiqəsi / pasport №</span><input name="id_document" value="${esc(r.id_document)}" autocomplete="off"></label>
+          <label class="field"><span>FİN</span><input name="fin" maxlength="7" value="${esc(r.fin)}" autocomplete="off"></label>
           <label class="field"><span>E-poçt</span><input name="email" type="email" value="${esc(r.email)}" autocomplete="off"></label>
-          <div class="grid-2 tight">
+          <div class="grid-2 tight span-2">
             <label class="field"><span>Böyüklər</span><input name="adults" type="number" min="1" value="${r.adults ?? 1}"></label>
             <label class="field"><span>Uşaqlar</span><input name="children" type="number" min="0" value="${r.children ?? 0}"></label>
           </div>
@@ -158,13 +160,13 @@ export function openReservationForm({ reservation = null, room_id = null, check_
         if (isNaN(rate)) throw new Error('Qiymət rəqəm olmalıdır, məsələn 60 və ya 59,50');
         if (isNaN(deposit)) throw new Error('Beh rəqəm olmalıdır, məsələn 20 və ya 19,50');
         const payload = {
-          guest_name: v.guest_name, phone: v.phone, email: v.email, id_document: v.id_document,
+          guest_name: v.guest_name, phone: v.phone, email: v.email, id_document: v.id_document, fin: v.fin,
           adults: v.adults, children: v.children, notes: v.notes, source: v.source, guest_id: picker.guestId,
         };
         if (!closed) {
           if (!isDate(f.check_in.value) || !isDate(f.check_out.value)) throw new Error('Giriş və çıxış tarixini gg.aa.iiii şəklində yazın');
           if (!v.room_id) throw new Error('Otaq seçin');
-          Object.assign(payload, { check_in: f.check_in.value, check_out: f.check_out.value, room_id: v.room_id, rate });
+          Object.assign(payload, { check_in: f.check_in.value, check_out: f.check_out.value, room_id: Number(v.room_id), rate });
         }
         if (!editing) Object.assign(payload, { deposit, deposit_method: f.deposit_method?.value });
         let saved;
@@ -177,6 +179,11 @@ export function openReservationForm({ reservation = null, room_id = null, check_
         }
         await docs.upload(saved.guest_id, { reservation_id: saved.id });
         close();
+        if (saved.queued) {
+          toast(`Rezervasiya bu kompüterdə saxlandı — otaq ${saved.room_number}. İnternet qayıdanda bazaya düşəcək`);
+          changed();
+          return;
+        }
         toast(editing ? 'Rezervasiya yeniləndi' : `Rezervasiya #${saved.id} yaradıldı — otaq ${saved.room_number}`);
         changed();
         if (!editing) location.hash = `#/reservations/${saved.id}`;

@@ -75,6 +75,33 @@ test('a room taken meanwhile is refused with a reason', async () => {
   assert.match(r.data.error, /Birinci/);
 });
 
+test('a reservation written offline: its time, its deposit, the rooms kept for choosing', async () => {
+  const day = (k) => ago(-k * 1440).slice(0, 10);
+  const body = { room_id: rooms[4].id, guest_name: 'Oflayn Bron', phone: '+994 50 123 45 67', check_in: day(2), check_out: day(4), rate: 3000 };
+  const r = ok(await late('/reservations', { ...body, deposit: 1000 }, ago(45)));
+  assert.equal(r.created_at.slice(0, 16), ago(45));
+  assert.equal(ok(await call('GET', `/reservations/${r.id}`)).transactions[0].created_at.slice(0, 16), ago(45));
+  const blocks = ok(await call('GET', '/availability/blocks'));
+  assert.deepEqual(blocks.filter((b) => b.id === r.id).map((b) => [b.room_id, b.check_in, b.check_out]), [[rooms[4].id, day(2), day(4)]]);
+  assert.equal(blocks[0].phone, undefined);
+  // Without money it doesn't belong to a shift: accepted even if written before this one was opened.
+  ok(await late('/reservations', { ...body, room_id: rooms[5].id }, ago(400)));
+  assert.equal((await late('/reservations', { ...body, room_id: rooms[6].id, deposit: 500 }, ago(400))).data.code, 'old_shift');
+});
+
+test('a phone number is digits only; one saved earlier stays until it is changed', async () => {
+  const add = (phone, k) => call('POST', '/reservations', { room_id: rooms[7].id, guest_name: 'Nömrə', phone, check_in: ago(-(k + 9) * 1440).slice(0, 10), check_out: ago(-(k + 10) * 1440).slice(0, 10) });
+  for (const bad of ['DM', '050 12a 45 67', '123', '+994 50 123 45 67 89 01 23']) assert.equal((await add(bad, 1)).data.code, 'bad_phone', bad);
+  const r = ok(await add('+90 5321234567', 2));
+  ok(await add('', 3));
+  const db = new DatabaseSync(path.join(dir, 'o.db'));
+  db.prepare('UPDATE reservations SET phone = ? WHERE id = ?').run('234334455t', r.id);
+  db.close();
+  ok(await call('PUT', `/reservations/${r.id}`, { phone: '234334455t', notes: 'x' }));
+  assert.equal((await call('PUT', `/reservations/${r.id}`, { phone: '234334455z' })).status, 400);
+  assert.equal(ok(await call('GET', '/guests/lookup?q=5321234567')).length, 1);
+});
+
 test('nothing is added to a shift that was already counted', async () => {
   ok(await call('POST', '/shift/close', { counted_cash: 0 }));
   ok(await call('POST', '/shift/open', { opening_cash: 0 }));

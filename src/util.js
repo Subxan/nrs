@@ -30,6 +30,22 @@ export function nowStamp() {
   return `${localDate(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** A phone number: digits (with +, spaces, dashes or brackets). `old`: what is saved now, accepted as it is. */
+export function phoneNo(v, old = '') {
+  const s = str(v, 50);
+  if (!s || s === old) return s;
+  const n = s.replace(/\D/g, '').length;
+  if (!/^\+?[\d\s()-]+$/.test(s) || n < 7 || n > 15) throw new HttpError(400, 'Telefon nömrəsi düzgün deyil: yalnız rəqəm yazın, məsələn +994 50 123 45 67', 'bad_phone');
+  return s;
+}
+
+/** The FİN on an Azerbaijani document: 7 letters and digits; '' when not given. */
+export function finNo(v) {
+  const s = str(v, 20).toUpperCase().replace(/\s/g, '');
+  if (s && !/^[0-9A-Z]{7}$/.test(s)) throw new HttpError(400, 'FİN 7 simvoldan ibarət olmalıdır: rəqəm və latın hərfləri');
+  return s;
+}
+
 /** "YYYY-MM-DD HH:MM" */
 export const isStamp = (s) => /^\d{4}-\d{2}-\d{2} ([01]\d|2[0-3]):[0-5]\d$/.test(s) && isDate(s.slice(0, 10));
 

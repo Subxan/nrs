@@ -5,6 +5,7 @@
 import { get } from './api.js';
 import { esc, fmtDate, can, confirmDialog, toast } from './ui.js';
 import { icon } from './icons.js';
+import { phoneOf, setPhone } from './phoneField.js';
 
 /** "4-cü səfəri" (Azerbaijani ordinal suffixes follow the last vowel / digit). */
 export function visitText(n) {
@@ -43,10 +44,11 @@ const nameKey = (n) => String(n || '').trim().toLocaleLowerCase('az').replace(/\
  * document, or (for a name) the same full name when only one guest has it. Otherwise null.
  */
 export function exactGuest(input, found) {
-  const v = input.value;
+  const v = input.name === 'phone' ? phoneOf(input.form) : input.value;
   let same = [];
   if (input.name === 'phone' && phoneKey(v).length >= 7) same = found.filter((g) => phoneKey(g.phone) === phoneKey(v));
   else if (input.name === 'id_document' && docKey(v).length >= 5) same = found.filter((g) => docKey(g.id_document) === docKey(v));
+  else if (input.name === 'fin' && docKey(v).length === 7) same = found.filter((g) => [g.fin, docKey(g.id_document)].includes(docKey(v)));
   else if (input.name === 'guest_name' && nameKey(v).includes(' ')) same = found.filter((g) => nameKey(g.name) === nameKey(v));
   return same.length === 1 ? same[0] : null;
 }
@@ -57,7 +59,7 @@ export function exactGuest(input, found) {
  * person typed over a picked one is not saved under the wrong guest.
  */
 export function attachGuestPicker(form, { onPick } = {}) {
-  const inputs = ['guest_name', 'phone', 'id_document'].map((n) => form[n]).filter(Boolean);
+  const inputs = ['guest_name', 'phone', 'id_document', 'fin'].map((n) => form[n]).filter(Boolean);
   let hidden = form.querySelector('input[name="guest_id"]');
   if (!hidden) {
     hidden = document.createElement('input');
@@ -102,7 +104,7 @@ export function attachGuestPicker(form, { onPick } = {}) {
   // Compared the way the server does (foldText, phonePart in src/): "resul" finds "Rəsul", "055…" finds "+994 55…".
   const fold = (n) => nameKey(n).replace(/[əıöüşçğ]/g, (c) => 'eiouscg'['əıöüşçğ'.indexOf(c)]);
   const digits = (p) => String(p || '').replace(/\D/g, '').replace(/^(00994|994|0)/, '');
-  const keyOf = (input) => (input.name === 'phone' ? digits : input.name === 'id_document' ? docKey : fold);
+  const keyOf = (input) => (input.name === 'phone' ? digits : input.name === 'id_document' || input.name === 'fin' ? docKey : fold);
   async function lookup(input) {
     const key = keyOf(input);
     const q = input.value.trim();
@@ -113,7 +115,7 @@ export function attachGuestPicker(form, { onPick } = {}) {
       // 8 is the most the server sends: there may be more, ask again.
       if (!list || (n < k.length && list.length >= 8)) continue;
       return n === k.length ? list : list.filter((g) => [fold(q) && fold(g.name).includes(fold(q)),
-        digits(q).length >= 3 && digits(g.phone).includes(digits(q)), docKey(q).length >= 3 && docKey(g.id_document).includes(docKey(q))].some(Boolean));
+        digits(q).length >= 3 && digits(g.phone).includes(digits(q)), docKey(q).length >= 3 && (docKey(g.id_document).includes(docKey(q)) || (g.fin || '').includes(docKey(q)))].some(Boolean));
     }
     const answer = get(`/guests/lookup?q=${encodeURIComponent(q)}`);
     if (k.length >= 3) {
@@ -154,14 +156,15 @@ export function attachGuestPicker(form, { onPick } = {}) {
     const keep = before;
     if (picked) declined.add(picked.id);
     setPicked(null);
-    if (keep) for (const [k, v] of Object.entries(keep)) if (form[k]) form[k].value = v;
+    if (keep) for (const [k, v] of Object.entries(keep)) if (k === 'phone') setPhone(form, v); else if (form[k]) form[k].value = v;
     form.guest_name.focus();
   });
   const pick = (g, auto = false) => {
-    if (auto) before = Object.fromEntries(['guest_name', 'phone', 'id_document', 'email'].filter((k) => form[k]).map((k) => [k, form[k].value]));
+    if (auto) before = Object.fromEntries(['guest_name', 'phone', 'id_document', 'fin', 'email'].filter((k) => form[k]).map((k) => [k, k === 'phone' ? phoneOf(form) : form[k].value]));
     form.guest_name.value = g.name;
-    if (form.phone) form.phone.value = g.phone || form.phone.value;
+    if (form.phone && g.phone) setPhone(form, g.phone);
     if (form.id_document) form.id_document.value = g.id_document || form.id_document.value;
+    if (form.fin) form.fin.value = g.fin || form.fin.value;
     if (form.email && !form.email.value) form.email.value = g.email || '';
     setPicked(g, auto);
     // Filled from code (no input event): drop the "required" red frame where there is a value now.
@@ -177,7 +180,9 @@ export function attachGuestPicker(form, { onPick } = {}) {
     input.setAttribute('autocomplete', 'off');
     input.removeAttribute('list');
     input.addEventListener('input', () => {
-      if (picked && (form.guest_name.value.trim() !== picked.name || (form.phone && picked.phone && form.phone.value.trim() !== picked.phone))) setPicked(null);
+      if (picked && (form.guest_name.value.trim() !== picked.name || (form.phone && picked.phone && phoneOf(form) !== picked.phone.trim())
+        // The document says it is somebody else.
+        || (form.fin?.value.trim() && picked.fin && form.fin.value.trim().toUpperCase() !== picked.fin))) setPicked(null);
       search(input);
     });
     input.addEventListener('keydown', (e) => {

@@ -8,6 +8,7 @@ import { esc, can, toast, confirmDialog, fmtDate, openModal } from './ui.js';
 import { prepareFile } from './photo.js';
 import { phoneButton, phoneState, startPhone } from './phone.js';
 import { icon } from './icons.js';
+import { wireIdRead } from './idRead.js';
 
 const ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf';
 
@@ -26,6 +27,7 @@ export const fileField = () => `
     <div class="file-row">${pickButtons()}<span class="muted small-note">şəkil və ya PDF</span></div>
     ${phoneState()}
     <div class="file-list" data-pending></div>
+    <div data-id-read role="status" hidden></div>
   </div>`;
 
 /**
@@ -36,6 +38,7 @@ export function wireFileField(root) {
   const list = root.querySelector('[data-pending]');
   if (!list) return { upload: async () => {} };
   const pending = [];
+  const reader = wireIdRead(root, root.querySelector('[data-id-read]'));
   const render = () => {
     list.innerHTML = pending.map((f, i) => `
       <div class="file-chip">
@@ -45,7 +48,7 @@ export function wireFileField(root) {
       </div>`).join('');
   };
   let phone = null;
-  const fromPhone = (p) => { pending.push({ name: p.name, data: p.data, preview: p.data, pdf: false }); render(); };
+  const fromPhone = (p) => { pending.push({ name: p.name, data: p.data, preview: p.data, pdf: false }); render(); reader.read(pending.at(-1)); };
   root.querySelector('[data-phone]').addEventListener('click', async (e) => {
     const button = e.currentTarget;
     if (phone?.active) return;
@@ -54,7 +57,7 @@ export function wireFileField(root) {
   });
   root.querySelectorAll('[data-file-in]').forEach((input) => input.addEventListener('change', async () => {
     for (const file of input.files) {
-      try { pending.push(await prepareFile(file)); } catch (e) { toast(e.message, 'error'); }
+      try { pending.push(await prepareFile(file)); reader.read(pending.at(-1)); } catch (e) { toast(e.message, 'error'); }
     }
     input.value = '';
     render();

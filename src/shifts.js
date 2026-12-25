@@ -9,9 +9,9 @@
 import { disconnectPhoneOf } from './phone.js';
 import { readinessAlerts, readinessText } from './readiness.js';
 import { db, tx, getSettings } from './db.js';
-import { HttpError, nowStamp, writtenAt, str, int, oneOf } from './util.js';
+import { HttpError, nowStamp, writtenAt, phoneNo, finNo, str, int, oneOf } from './util.js';
 import { can } from './auth.js';
-import { initGuests, resolveGuest, assertNotBlacklisted, autoRegular, correctGuest, guestSummary } from './guests.js';
+import { initGuests, resolveGuest, assertNotBlacklisted, autoRegular, correctGuest, setFin, guestSummary } from './guests.js';
 import { filesOfGuest, isReception } from './files.js';
 
 db.exec(`
@@ -563,8 +563,8 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const due = addHours(started, hours);
     assertNotBooked(room, started, due, body.force);
     const price = body.price === undefined || body.price === '' ? room.rate : money(body.price, 'Qiymət');
-    const phone = str(body.phone, 50);
-    const guest_id = resolveGuest({ guest_id: body.guest_id, name: guest_name, phone, regular: !!body.regular }, who(user));
+    const phone = phoneNo(body.phone);
+    const guest_id = resolveGuest({ guest_id: body.guest_id, name: guest_name, phone, id_document: str(body.id_document, 80), fin: finNo(body.fin), regular: !!body.regular }, who(user));
     assertNotBlacklisted(guest_id, user, !!body.force_blacklist);
     const regular = db.prepare('SELECT regular FROM guests WHERE id = ?').get(guest_id).regular;
     const cash = money(body.cash, 'Nağd');
@@ -614,7 +614,7 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const room = roomById(s.room_id);
     // Who the guest is and their documents: for reception, not for someone who only sees the money.
     const g = s.guest_id && isReception(user) ? guestSummary(s.guest_id) : null;
-    const guest = g && { id: g.id, name: g.name, phone: g.phone, id_document: g.id_document, visits: g.visits, regular: g.regular,
+    const guest = g && { id: g.id, name: g.name, phone: g.phone, id_document: g.id_document, fin: g.fin, visits: g.visits, regular: g.regular,
       blacklisted: g.blacklisted, blacklist_reason: g.blacklist_reason, notes: g.notes, files: filesOfGuest(g.id) };
     return { ...s, room_number: room.number, room_rate: room.rate, guest, changes,
       transactions: transactions.map((t) => ({ ...t, plain: t.category === RESTAURANT && plainOrder(t) })),
@@ -628,13 +628,15 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     if (price !== s.price || openShift()) assertOnDuty(user);
     const guest_name = body.guest_name === undefined ? s.guest_name : str(body.guest_name, 120);
     if (!guest_name) throw new HttpError(400, 'Qonağın adı tələb olunur');
-    const phone = body.phone === undefined ? s.phone : str(body.phone, 50);
+    const phone = body.phone === undefined ? s.phone : phoneNo(body.phone, s.phone);
     const id_document = body.id_document === undefined ? undefined : str(body.id_document, 80);
+    const fin = body.fin === undefined ? undefined : finNo(body.fin);
     const docOf = (id) => (id && db.prepare('SELECT id_document FROM guests WHERE id = ?').get(id)?.id_document) || '';
     const oldDoc = docOf(s.guest_id);
     // A corrected name, number or document may be another guest; otherwise the same guest is put right.
-    const guest_id = body.guest_id ? resolveGuest({ guest_id: body.guest_id, name: guest_name, phone, id_document }, who(user))
-      : correctGuest(s.guest_id, s, { name: guest_name, phone, id_document }, who(user));
+    const guest_id = body.guest_id ? resolveGuest({ guest_id: body.guest_id, name: guest_name, phone, id_document, fin }, who(user))
+      : correctGuest(s.guest_id, s, { name: guest_name, phone, id_document, fin }, who(user));
+    if (fin || (fin === '' && guest_id === s.guest_id)) setFin(guest_id, fin);
     if (guest_id !== s.guest_id) {
       assertNotBlacklisted(guest_id, user, !!body.force_blacklist);
       db.prepare('UPDATE guest_files SET guest_id = ? WHERE stay_id = ?').run(guest_id, s.id); // photos taken for this stay go along

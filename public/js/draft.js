@@ -7,7 +7,7 @@ import { net } from './net.js';
 
 const PREFIX = 'draft:';
 const MAX_AGE = 12 * 3600 * 1000;
-const NEVER = new Set(['id_document', 'guest_id']);
+const NEVER = new Set(['id_document', 'fin', 'guest_id']);
 let owner = 0;
 
 const read = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };

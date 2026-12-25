@@ -8,7 +8,7 @@
 // Who did what: reservations keep created_by, checked_in_by (+ the shift), checked_out_by, status_by;
 // 12-hour stays keep created_by (already) and ended_by.
 import { db, tx } from './db.js';
-import { HttpError, nowStamp, str, int, foldText, limited } from './util.js';
+import { HttpError, nowStamp, str, int, foldText, limited, phoneNo, finNo } from './util.js';
 import { can } from './auth.js';
 import { filesOfGuest } from './files.js';
 
@@ -41,7 +41,9 @@ const addCols = (table, cols) => {
   for (const [name, def] of cols) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
 };
 // name_key: the name as it is searched (see foldText); filled for guests recorded before it existed.
-addCols('guests', [['name_key', "TEXT NOT NULL DEFAULT ''"]]);
+// fin: the personal code; stays the same when the card is renewed, so it recognises a guest best.
+addCols('guests', [['name_key', "TEXT NOT NULL DEFAULT ''"], ['fin', "TEXT NOT NULL DEFAULT ''"]]);
+db.exec('CREATE INDEX IF NOT EXISTS idx_guests_fin ON guests(fin)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_guests_name ON guests(name_key)');
 const unkeyed = db.prepare(`SELECT id, name FROM guests WHERE name_key = '' AND name != ''`).all();
 if (unkeyed.length) tx(() => {
@@ -70,7 +72,14 @@ const phonePart = (q) => String(q || '').replace(/\D/g, '').replace(/^(00994|994
 export const docKey = (d) => String(d || '').toLocaleUpperCase('az').replace(/[^0-9A-ZƏÖÜÇŞĞİ]/g, '');
 const nameKey = (n) => String(n || '').trim().toLocaleLowerCase('az').replace(/\s+/g, ' ');
 
-function findGuest({ phone, id_document, name }) {
+/** The guest with this FİN (also where it was typed into the document field), or null. */
+export const guestByFin = (fin) => (fin && db.prepare(`SELECT * FROM guests WHERE fin = ? OR (fin = '' AND doc_key = ?) ORDER BY fin = '' LIMIT 1`).get(fin, fin)) || null;
+/** Reception corrected the FİN of this guest. */
+export const setFin = (id, fin) => db.prepare('UPDATE guests SET fin = ? WHERE id = ? AND blacklisted = 0').run(fin, id);
+
+function findGuest({ phone, id_document, name, fin }) {
+  const byFin = guestByFin(fin);
+  if (byFin) return byFin;
   const dk = docKey(id_document);
   if (dk.length >= 5) {
     const g = db.prepare('SELECT * FROM guests WHERE doc_key = ? ORDER BY id LIMIT 1').get(dk);
@@ -94,20 +103,22 @@ function findGuest({ phone, id_document, name }) {
  * or phone, else a new guest. Details the guest record lacks are filled in from the form; regular (DM) is
  * only ever turned on here (turning it off is done on the guest's page).
  */
-export function resolveGuest({ guest_id, name, phone = '', id_document = '', email = '', regular = false }, by = '') {
+export function resolveGuest({ guest_id, name, phone = '', id_document = '', email = '', regular = false, fin = '' }, by = '') {
   let g = guest_id ? db.prepare('SELECT * FROM guests WHERE id = ?').get(int(guest_id, 'Qonaq', { min: 1 })) : null;
-  if (!g) g = findGuest({ phone, id_document, name });
+  if (!g) g = findGuest({ phone, id_document, name, fin });
+  // The number may be shared (a family, an agency): another FİN is another person.
+  if (g && !guest_id && fin && g.fin && g.fin !== fin) g = null;
   if (!g) {
-    const { lastInsertRowid } = db.prepare(`INSERT INTO guests(name, name_key, phone, phone_key, id_document, doc_key, email, regular, created_at, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(name, foldText(name), phone, phoneKey(phone), id_document, docKey(id_document), email, regular ? 1 : 0, nowStamp(), by);
+    const { lastInsertRowid } = db.prepare(`INSERT INTO guests(name, name_key, phone, phone_key, id_document, doc_key, email, regular, created_at, created_by, fin)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(name, foldText(name), phone, phoneKey(phone), id_document, docKey(id_document), email, regular ? 1 : 0, nowStamp(), by, fin);
     return Number(lastInsertRowid);
   }
   const fill = {
     phone: g.phone || phone, id_document: g.id_document || id_document, email: g.email || email,
-    regular: g.regular || (regular ? 1 : 0),
+    regular: g.regular || (regular ? 1 : 0), fin: g.fin || fin,
   };
-  db.prepare(`UPDATE guests SET phone = ?, phone_key = ?, id_document = ?, doc_key = ?, email = ?, regular = ? WHERE id = ?`)
-    .run(fill.phone, phoneKey(fill.phone), fill.id_document, docKey(fill.id_document), fill.email, fill.regular, g.id);
+  db.prepare(`UPDATE guests SET phone = ?, phone_key = ?, id_document = ?, doc_key = ?, email = ?, regular = ?, fin = ? WHERE id = ?`)
+    .run(fill.phone, phoneKey(fill.phone), fill.id_document, docKey(fill.id_document), fill.email, fill.regular, fill.fin, g.id);
   return g.id;
 }
 
@@ -119,15 +130,15 @@ export function resolveGuest({ guest_id, name, phone = '', id_document = '', ema
  * - a different name on a guest who has been here before → a new guest.
  * id_document undefined: not on the form.
  */
-export function correctGuest(guestId, before, { name, phone, id_document }, by = '') {
+export function correctGuest(guestId, before, { name, phone, id_document, fin }, by = '') {
   const cur = guestId ? db.prepare('SELECT * FROM guests WHERE id = ?').get(guestId) : null;
   const changedDoc = id_document !== undefined && id_document !== (cur?.id_document ?? '');
-  if (cur && name === before.guest_name && phone === before.phone && !changedDoc) return cur.id;
-  const match = findGuest({ phone, id_document, name });
-  if (!cur || (match && match.id !== cur.id)) return resolveGuest({ guest_id: match?.id, name, phone, id_document }, by);
+  if (cur && name === before.guest_name && phone === before.phone && !changedDoc && (!fin || fin === cur.fin)) return cur.id;
+  const match = findGuest({ phone, id_document, name, fin });
+  if (!cur || (match && match.id !== cur.id)) return resolveGuest({ guest_id: match?.id, name, phone, id_document, fin }, by);
   if (cur.blacklisted) return cur.id;
   const uses = db.prepare('SELECT (SELECT COUNT(*) FROM stays WHERE guest_id = ?) + (SELECT COUNT(*) FROM reservations WHERE guest_id = ?) AS n').get(cur.id, cur.id).n;
-  if (!match && uses > 1 && foldText(name) !== foldText(cur.name)) return resolveGuest({ name, phone, id_document }, by);
+  if (!match && uses > 1 && foldText(name) !== foldText(cur.name)) return resolveGuest({ name, phone, id_document, fin }, by);
   const next = {
     name: uses <= 1 ? name : cur.name,
     phone: phone !== before.phone && (phone || uses <= 1) ? phone : cur.phone,
@@ -210,7 +221,7 @@ const guestInput = (b, ex) => {
   const reason = pick('blacklist_reason', 300);
   if (blacklisted && !reason) throw new HttpError(400, 'Qara siyahıya salmağın səbəbini yazın');
   return {
-    name, phone: pick('phone', 50), id_document: pick('id_document', 80), email: pick('email', 120), notes: pick('notes', 1000),
+    name, phone: b.phone === undefined ? ex.phone : phoneNo(b.phone, ex.phone), id_document: pick('id_document', 80), fin: b.fin === undefined ? ex.fin : finNo(b.fin), email: pick('email', 120), notes: pick('notes', 1000),
     regular: b.regular === undefined ? ex.regular : (b.regular ? 1 : 0), blacklisted, blacklist_reason: blacklisted ? reason : '',
   };
 };
@@ -223,17 +234,17 @@ export function registerGuestRoutes({ route, forbidden, who }) {
     const q = str(query.q, 60);
     if (q.length < 2) return [];
     const name = foldText(q);
-    const pk = phonePart(q);
+    const pk = phonePart(q).slice(-9); // phone_key keeps the last nine digits
     const dk = docKey(q);
     return db.prepare(`
-      SELECT g.id, g.name, g.phone, g.id_document, g.email, g.regular, g.blacklisted, g.blacklist_reason, g.notes,
+      SELECT g.id, g.name, g.phone, g.id_document, g.fin, g.email, g.regular, g.blacklisted, g.blacklist_reason, g.notes,
              ${VISITS} AS visits, ${LAST} AS last_visit
       FROM (SELECT * FROM guests
-        WHERE (? != '' AND instr(name_key, ?) > 0) OR (length(?) >= 3 AND phone_key LIKE ?) OR (length(?) >= 3 AND doc_key LIKE ?)
+        WHERE (? != '' AND instr(name_key, ?) > 0) OR (length(?) >= 3 AND phone_key LIKE ?) OR (length(?) >= 3 AND doc_key LIKE ?) OR (length(?) >= 3 AND fin LIKE ?)
         -- a common word matches thousands: visits are counted only for the 60 likeliest
         ORDER BY blacklisted DESC, regular DESC, instr(name_key, ?) = 1 DESC, id DESC LIMIT 60) g
       ORDER BY g.blacklisted DESC, g.regular DESC, visits DESC, last_visit DESC LIMIT 8`)
-      .all(name, name, pk, `%${pk}%`, dk, `%${dk}%`, name)
+      .all(name, name, pk, `%${pk}%`, dk, `%${dk}%`, dk, `%${dk}%`, name)
       // older callers read guest_name
       .map((g) => ({ ...g, guest_name: g.name }));
   });
@@ -244,8 +255,8 @@ export function registerGuestRoutes({ route, forbidden, who }) {
     const params = [];
     const q = str(query.q, 60);
     if (q) {
-      where.push('(instr(g.name_key, ?) > 0 OR g.phone LIKE ? OR g.id_document LIKE ? OR (? != \'\' AND g.phone_key LIKE ?))');
-      params.push(foldText(q), `%${q}%`, `%${q}%`, phonePart(q), `%${phonePart(q)}%`);
+      where.push('(instr(g.name_key, ?) > 0 OR g.phone LIKE ? OR g.id_document LIKE ? OR g.fin LIKE ? OR (? != \'\' AND g.phone_key LIKE ?))');
+      params.push(foldText(q), `%${q}%`, `%${q}%`, `%${q}%`, phonePart(q), `%${phonePart(q)}%`);
     }
     if (query.filter === 'regular') where.push('g.regular = 1');
     if (query.filter === 'blacklisted') where.push('g.blacklisted = 1');
@@ -283,9 +294,9 @@ export function registerGuestRoutes({ route, forbidden, who }) {
     const ex = db.prepare('SELECT * FROM guests WHERE id = ?').get(int(params.id, 'id'));
     if (!ex) throw new HttpError(404, 'Qonaq tapılmadı');
     const d = guestInput(body, ex);
-    db.prepare(`UPDATE guests SET name = ?, name_key = ?, phone = ?, phone_key = ?, id_document = ?, doc_key = ?, email = ?, notes = ?, regular = ?,
+    db.prepare(`UPDATE guests SET name = ?, name_key = ?, phone = ?, phone_key = ?, id_document = ?, doc_key = ?, fin = ?, email = ?, notes = ?, regular = ?,
       blacklisted = ?, blacklist_reason = ?, updated_at = ?, updated_by = ? WHERE id = ?`)
-      .run(d.name, foldText(d.name), d.phone, phoneKey(d.phone), d.id_document, docKey(d.id_document), d.email, d.notes, d.regular,
+      .run(d.name, foldText(d.name), d.phone, phoneKey(d.phone), d.id_document, docKey(d.id_document), d.fin, d.email, d.notes, d.regular,
         d.blacklisted, d.blacklist_reason, nowStamp(), who(user), ex.id);
     // The DM mark on stays follows the guest (the shift sheet shows it per row).
     db.prepare('UPDATE stays SET regular = ? WHERE guest_id = ?').run(d.regular, ex.id);

@@ -1,16 +1,17 @@
 import { db, tx, getSettings, setSetting } from './db.js';
 import {
   HttpError, today, nowStamp, addDays, nightsBetween,
-  str, int, date, oneOf, foldText, limited, withClock, writtenAt, isStamp } from './util.js';
+  str, int, date, oneOf, foldText, limited, withClock, writtenAt, isStamp, phoneNo, finNo } from './util.js';
 import {
   authEnabled, checkLogin, createSession, currentUser, destroySession, sessionCookie,
   clientKey, accountKey, assertNotLocked, recordFailure, clearFailures,
   listUsers, createUser, setPassword, deleteUser, setUserGroup, changeOwnPassword,
   listGroups, createGroup, updateGroup, deleteGroup, can,
 } from './auth.js';
-import { resolveGuest, assertNotBlacklisted, registerGuestRoutes, autoRegular } from './guests.js';
+import { resolveGuest, guestByFin, setFin, assertNotBlacklisted, registerGuestRoutes, autoRegular } from './guests.js';
 import { registerStaffRoutes } from './staff.js';
 import { readinessAlerts, readinessText, checkinTime } from './readiness.js';
+import { registerIdCardRoutes } from './idcard.js';
 import { registerFileRoutes, filesOfReservation, RawFile, MAX_FILE } from './files.js';
 import { registerPhoneRoutes, handlePhone } from './phone.js';
 import { registerBackupRoutes, Download } from './backup.js';
@@ -41,14 +42,15 @@ function matchRoute(parts, pathParts) {
 }
 
 // What reception may write without internet (public/js/outbox.js): sent later with the time it happened.
-const OFFLINE = /^\/api\/(stays(\/\d+\/(pay|extend|checkout))?|shift\/(restaurant|expense|wage))$/;
-function happenedAt(req, path) {
+const OFFLINE = /^\/api\/(stays(\/\d+\/(pay|extend|checkout))?|shift\/(restaurant|expense|wage)|reservations)$/;
+function happenedAt(req, path, body) {
   const at = req.headers['x-happened-at'];
   if (!at || req.method !== 'POST' || !OFFLINE.test(path)) return null;
   if (!isStamp(at)) throw new HttpError(400, 'Yazının vaxtı düzgün deyil');
   // The drawer of a closed shift has been counted: nothing is added to it afterwards.
   const shift = openShift();
-  if (shift && at < shift.opened_at.slice(0, 16)) {
+  const money = path !== '/api/reservations' || body?.deposit;
+  if (money && shift && at < shift.opened_at.slice(0, 16)) {
     throw new HttpError(409, `Bu yazı (${at}) indiki növbə açılmazdan əvvələ aiddir, o növbənin kassası artıq sayılıb.`, 'old_shift');
   }
   const now = nowStamp();
@@ -77,14 +79,14 @@ export async function handleApi(req, res, url) {
     if (!found) throw new HttpError(404, 'Tapılmadı');
     requirePerm(user, found.r.perm);
     // A file upload (a photo sent as base64) may be larger than an ordinary form.
-    const max = url.pathname.endsWith('/files') ? Math.ceil(MAX_FILE * 1.4) + 4096 : 1e6;
+    const max = url.pathname.endsWith('/files') || url.pathname === '/api/id/read' ? Math.ceil(MAX_FILE * 1.4) + 4096 : 1e6;
     const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req, max) : {};
     const query = Object.fromEntries(url.searchParams);
     // The same form sent twice (a lost connection, then "Yadda saxla" again) is written once.
     const key = req.method === 'POST' ? req.headers['idempotency-key'] : null;
     const done = key && replay(key, user, url.pathname);
     if (done) return send(200, done);
-    const at = happenedAt(req, url.pathname);
+    const at = happenedAt(req, url.pathname, body);
     const run = () => found.r.handler({ params: found.params, query, body, user });
     const result = at ? withClock(at, run) : await run();
     if (key) remember(key, user, url.pathname, result ?? { ok: true });
@@ -331,6 +333,7 @@ const RES_SELECT = `
     COALESCE((SELECT SUM(CASE t.type WHEN 'payment' THEN t.amount ELSE -t.amount END) FROM transactions t
               WHERE t.reservation_id = r.id AND t.voided = 0 AND t.type IN ('payment','refund')), 0) AS paid
   FROM reservations r JOIN rooms rm ON rm.id = r.room_id`;
+const finOfGuest = (id) => (id && db.prepare('SELECT fin FROM guests WHERE id = ?').get(id)?.fin) || '';
 
 // Before check-in the room charge isn't posted yet, so "total" includes the expected room cost.
 function decorate(r) {
@@ -347,6 +350,7 @@ function listReservations(where = '1=1', params = [], order = 'r.check_in, CAST(
 function getReservation(id) {
   const r = db.prepare(`${RES_SELECT} WHERE r.id = ?`).get(id);
   if (!r) throw new HttpError(404, 'Rezervasiya tapılmadı');
+  r.fin = finOfGuest(r.guest_id);
   return decorate(r);
 }
 
@@ -384,7 +388,7 @@ function assertFree(room, ci, co, excludeId) {
   }
 }
 
-function resInput(b) {
+function resInput(b, ex = {}) {
   const guest_name = str(b.guest_name, 120);
   if (!guest_name) throw new HttpError(400, 'Qonağın adı tələb olunur');
   const check_in = date(b.check_in, 'Giriş tarixi');
@@ -393,7 +397,7 @@ function resInput(b) {
   if (nightsBetween(check_in, check_out) > 365) throw new HttpError(400, 'Qalma müddəti ən çox 365 gecə ola bilər');
   return {
     guest_name,
-    phone: str(b.phone, 50),
+    phone: phoneNo(b.phone, ex.phone),
     email: str(b.email, 120),
     id_document: str(b.id_document, 80),
     adults: int(b.adults, 'Böyüklər', { min: 1, max: 50, def: 1 }),
@@ -509,12 +513,12 @@ route('POST', '/api/reservations', 'reservations.edit', ({ body, user }) => tx((
   const room = roomById(d.room_id);
   if (d.rate === null) d.rate = room.rate;
   assertFree(room, d.check_in, d.check_out, 0);
-  const guest_id = resolveGuest({ guest_id: body.guest_id, name: d.guest_name, phone: d.phone, id_document: d.id_document, email: d.email }, who(user));
+  const guest_id = resolveGuest({ guest_id: body.guest_id, name: d.guest_name, phone: d.phone, id_document: d.id_document, email: d.email, fin: finNo(body.fin) }, who(user));
   assertNotBlacklisted(guest_id, user, !!body.force_blacklist);
   const { lastInsertRowid: id } = db.prepare(`
-    INSERT INTO reservations(room_id, guest_name, phone, email, id_document, adults, children, check_in, check_out, rate, notes, source, guest_id, created_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(d.room_id, d.guest_name, d.phone, d.email, d.id_document, d.adults, d.children, d.check_in, d.check_out, d.rate, d.notes, d.source, guest_id, who(user));
+    INSERT INTO reservations(room_id, guest_name, phone, email, id_document, adults, children, check_in, check_out, rate, notes, source, guest_id, created_by, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(d.room_id, d.guest_name, d.phone, d.email, d.id_document, d.adults, d.children, d.check_in, d.check_out, d.rate, d.notes, d.source, guest_id, who(user), writtenAt());
   const deposit = body.deposit ? money(body.deposit, 'Beh') : 0;
   if (deposit > 0) {
     requirePerm(user, 'folio');
@@ -528,7 +532,7 @@ route('POST', '/api/reservations', 'reservations.edit', ({ body, user }) => tx((
 route('PUT', '/api/reservations/:id', 'reservations.edit', ({ params, body, user }) => tx(() => {
   const id = int(params.id, 'id');
   const ex = rawReservation(id);
-  const d = resInput({ ...ex, ...body });
+  const d = resInput({ ...ex, ...body }, ex);
   if (d.rate === null) d.rate = ex.rate;
 
   const stayChanged = d.room_id !== ex.room_id || d.check_in !== ex.check_in
@@ -545,9 +549,12 @@ route('PUT', '/api/reservations/:id', 'reservations.edit', ({ params, body, user
     if (room.housekeeping === 'out_of_order') throw new HttpError(409, `Otaq ${room.number} xidmətdən kənardır.`);
     db.prepare(`UPDATE rooms SET housekeeping = 'dirty' WHERE id = ?`).run(ex.room_id); // room move
   }
-  const sameGuest = ex.guest_id && !body.guest_id && d.guest_name === ex.guest_name && d.phone === ex.phone && d.id_document === ex.id_document;
+  const fin = body.fin === undefined ? undefined : finNo(body.fin);
+  const owner = guestByFin(fin);
+  const sameGuest = ex.guest_id && !(owner && owner.id !== ex.guest_id) && !body.guest_id && d.guest_name === ex.guest_name && d.phone === ex.phone && d.id_document === ex.id_document;
   const guest_id = sameGuest ? ex.guest_id
-    : resolveGuest({ guest_id: body.guest_id, name: d.guest_name, phone: d.phone, id_document: d.id_document, email: d.email }, who(user));
+    : resolveGuest({ guest_id: body.guest_id, name: d.guest_name, phone: d.phone, id_document: d.id_document, email: d.email, fin }, who(user));
+  if (fin || (fin === '' && guest_id === ex.guest_id)) setFin(guest_id, fin);
   if (guest_id !== ex.guest_id) assertNotBlacklisted(guest_id, user, !!body.force_blacklist);
   logChanges(id, who(user), ex, d);
   db.prepare(`UPDATE reservations SET room_id=?, guest_name=?, phone=?, email=?, id_document=?, adults=?, children=?,
@@ -674,6 +681,11 @@ route('GET', '/api/availability', 'reservations.view', ({ query }) => {
     return { ...rm, available: !c, conflict: c || null };
   });
 });
+
+// What reception's computer keeps to show free rooms by date without internet (public/js/outbox.js).
+route('GET', '/api/availability/blocks', 'reservations.view', () => db.prepare(`
+  SELECT id, room_id, guest_name, check_in, check_out, status FROM reservations
+  WHERE status = 'checked_in' OR (status = 'booked' AND check_out > ?) ORDER BY check_in LIMIT 2000`).all(today()));
 
 // ---------------------------------------------------------------- room map & front desk
 // Everyone sees which rooms are taken; guest names and phones only with 'reservations.view'.
@@ -947,6 +959,7 @@ registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden,
   bookedGuests: () => listReservations(`r.status = 'checked_in'`) });
 registerGuestRoutes({ route, forbidden, who });
 registerFileRoutes({ route, forbidden, who });
+registerIdCardRoutes({ route, forbidden });
 registerPhoneRoutes({ route, forbidden });
 registerStaffRoutes({ route, forbidden });
 registerBackupRoutes({ route, who });

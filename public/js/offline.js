@@ -3,7 +3,7 @@
 import { net, checkNet } from './net.js';
 import { esc, money, can, session, settings, fmtStamp, fmtShort, openModal, confirmDialog, options, personName } from './ui.js';
 import { minutesUntil, leftText } from './views/shift.js';
-import { outbox, isSending, flush, retry, removeItem, dependents, lastRooms } from './outbox.js';
+import { outbox, isSending, flush, retry, removeItem, dependents, lastRooms, availability } from './outbox.js';
 import { icon } from './icons.js';
 
 const clock = (at) => {
@@ -56,6 +56,7 @@ window.addEventListener('outbox-change', drawBar);
 function describe(i) {
   const paid = (i.body.cash || 0) + (i.body.pos || 0) + (i.body.transfer || 0);
   const about = i.label ? ` · ${i.label}` : '';
+  if (i.path === '/reservations') return ['Rezervasiya', `${i.body.guest_name} · otaq ${i.room.number} · ${fmtShort(i.body.check_in)} – ${fmtShort(i.body.check_out)}`, i.body.deposit ? `beh ${money(i.body.deposit)}` : ''];
   if (i.path === '/stays') return ['Giriş', `${i.body.guest_name} · otaq ${i.room.number}`, paid ? `ödəniş ${money(paid)}` : `borc ${money(i.body.price)}`];
   if (i.path.endsWith('/pay')) return ['Ödəniş', about.slice(3), money(paid)];
   if (i.path.endsWith('/extend')) return ['Uzatma', `${i.body.hours} saat${about}`, paid ? `ödəniş ${money(paid)}` : `qiymət ${money(i.body.price)}`];
@@ -79,12 +80,13 @@ export function openOutbox() {
         const free = (lastRooms()?.rooms || []).filter((r) => !r.occupant && r.housekeeping !== 'out_of_order');
         list.innerHTML = `<ul class="list outbox">${mine.map((i) => {
           const [what, who, sum] = describe(i);
+          const choice = i.path === '/reservations' ? (availability(i.body.check_in, i.body.check_out) || []).filter((r) => r.available && r.id !== i.body.room_id) : free;
           return `<li data-key="${i.key}" class="${i.error ? 'bad' : ''}">
             <div class="grow"><div class="name">${what}${who ? ` · ${esc(who)}` : ''}</div>
               <div class="meta">${fmtStamp(i.at)}${sum ? ` · ${sum}` : ''}</div>
               ${i.error ? `<div class="neg small">${esc(i.error)}</div>
               <div class="btn-row">
-                ${i.path === '/stays' && i.code !== 'old_shift' && i.code !== 'blacklisted' && free.length ? `<select data-room aria-label="Başqa otaq">${options(free.map((r) => [r.id, r]).reduce((o, [id, r]) => ({ ...o, [id]: `Otaq ${r.number}` }), {}))}</select>
+                ${['/stays', '/reservations'].includes(i.path) && i.code !== 'old_shift' && i.code !== 'blacklisted' && choice.length ? `<select data-room aria-label="Başqa otaq">${options(choice.map((r) => [r.id, r]).reduce((o, [id, r]) => ({ ...o, [id]: `Otaq ${r.number}` }), {}))}</select>
                   <button type="button" class="btn small primary" data-x="room">Bu otağa yaz</button>` : ''}
                 ${i.code === 'old_shift' ? '<button type="button" class="btn small primary" data-x="now">İndiki növbəyə yaz</button>'
                   : '<button type="button" class="btn small" data-x="again">Yenidən göndər</button>'}</div>` : ''}</div>
@@ -148,7 +150,7 @@ export function offlinePage(el) {
   const desk = session.user && can('checkinout');
   el.innerHTML = `<div class="page" data-offline>
     <header class="page-head"><div><h1>Son vəziyyət · ${clock(s.at)}</h1>
-      <p class="sub">Bu səhifə internetsiz açılmır. ${desk ? 'Giriş, ödəniş, çıxış və satışı "Növbə" səhifəsində yazmaq olur.' : 'İnternet kəsilməzdən əvvəlki məlumat, yalnız baxmaq üçün.'}</p></div>
+      <p class="sub">Bu səhifə internetsiz açılmır. ${desk ? 'Giriş, ödəniş, çıxış, satış və yeni rezervasiyanı "Növbə" səhifəsində yazmaq olur.' : 'İnternet kəsilməzdən əvvəlki məlumat, yalnız baxmaq üçün.'}</p></div>
       ${desk ? `<a class="btn primary" href="#/shift">${icon('clock')} Növbəyə keç</a>` : ''}</header>
     <section class="card"><header class="card-head"><h2>${icon('bed')} Otaqlarda</h2><span class="badge">${taken.length}</span></header>
       ${taken.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Otaq</th><th>Qonaq</th><th>Çıxış</th><th>Vaxt</th><th class="num">Borc</th></tr></thead>

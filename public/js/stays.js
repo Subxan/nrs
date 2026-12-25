@@ -2,6 +2,8 @@
 // Used by the Növbə page and the room map. After a change they fire "data-changed" so the page re-renders.
 import { get, post, put } from './api.js';
 import { net } from './net.js';
+import { idFields } from './idRead.js';
+import { phoneInput } from './phoneField.js';
 import { outbox } from './outbox.js';
 import {
   esc, money, toCents, fromCents, timeOf, fmtShort, fmtStamp, openModal, confirmDialog, confirmDetails, handleForm, toast, showAlert, options,
@@ -129,9 +131,10 @@ export async function openStayForm({ room_id = null } = {}) {
           <label class="field span-2"><span>Ad Soyad *</span><input name="guest_name" required autofocus></label>
         </div>
         <div class="grid-2">
-          <label class="field"><span>Telefon</span><input name="phone" inputmode="tel"></label>
+          <div class="field"><span>Telefon</span>${phoneInput()}</div>
           <label class="field"><span>Nəfər</span><input name="persons" type="number" min="1" max="20" value="1"></label>
         </div>
+        ${idFields()}
         <div class="grid-3">
           <label class="field"><span>Qiymət</span>${moneyInput('price', '')}</label>
           <label class="field"><span>Giriş vaxtı</span><input name="started_at" placeholder="indi · məs. 23:15" inputmode="numeric"></label>
@@ -177,7 +180,7 @@ export async function openStayForm({ room_id = null } = {}) {
       handleForm(f, async (v) => {
         if (!v.room_id) throw new Error('Otaq seçin');
         const payload = {
-          room_id: Number(v.room_id), guest_name: v.guest_name, phone: v.phone, persons: v.persons,
+          room_id: Number(v.room_id), guest_name: v.guest_name, phone: v.phone, id_document: v.id_document, fin: v.fin, persons: v.persons,
           notes: v.notes, price: cents(v.price, 'Qiymət'), ...pay.read(v), guest_id: v.guest_id || undefined,
           started_at: v.started_at.trim() ? parseStamp(v.started_at) || badTime() : undefined,
         };
@@ -418,11 +421,12 @@ export async function editStay(row) {
       <form class="form">
         <label class="field"><span>Ad Soyad</span><input name="guest_name" value="${esc(stay.guest_name)}" required></label>
         <div class="grid-2">
-          <label class="field"><span>Telefon</span><input name="phone" value="${esc(stay.phone)}"></label>
+          <div class="field"><span>Telefon</span>${phoneInput(stay.phone)}</div>
           <label class="field"><span>Nəfər</span><input name="persons" type="number" min="1" value="${stay.persons}"></label>
         </div>
         <div class="grid-2">
           <label class="field"><span>Vəsiqə / pasport №</span><input name="id_document" value="${esc(stay.guest?.id_document ?? '')}" ${stay.guest ? '' : 'disabled'}></label>
+          <label class="field"><span>FİN</span><input name="fin" maxlength="7" value="${esc(stay.guest?.fin ?? '')}" ${stay.guest ? '' : 'disabled'}></label>
           <label class="field"><span>Qiymət</span>${moneyInput('price', fromCents(stay.price))}</label>
         </div>
         <label class="field"><span>Qeyd</span><input name="notes" value="${esc(stay.notes)}"></label>
@@ -491,6 +495,7 @@ export async function openStayDetails(stayId) {
       <dl class="guest-facts">
         ${fact('Telefon', esc(s.phone))}
         ${fact('Vəsiqə / pasport №', esc(g.id_document))}
+        ${fact('FİN', esc(g.fin))}
         ${fact('Nəfər', String(s.persons))}
         ${fact('Gəlişi', `${g.visits} dəfə${g.regular ? ' <span class="badge dm-badge" title="Daimi müştəri — tez-tez gələn qonaq">DM</span>' : ''}`)}
         ${g.notes ? fact('Xüsusi qeyd', esc(g.notes)) : ''}

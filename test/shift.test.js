@@ -93,7 +93,7 @@ test('a full shift: stays, restaurant, expenses, wages, and the cash count', asy
 
   // Regular guest paid by POS, with a restaurant bill on their row.
   const earlier = shiftStamp(a.data.started_at, -0.5);
-  const b = await rena.post('/stays', { room_id: rooms[1].id, guest_name: 'Kamran', phone: 'DM', regular: true, pos: 3000, started_at: earlier.replace(' ', 'T') });
+  const b = await rena.post('/stays', { room_id: rooms[1].id, guest_name: 'Kamran', regular: true, pos: 3000, started_at: earlier.replace(' ', 'T') });
   assert.equal(b.status, 200, JSON.stringify(b.data));
   assert.equal(b.data.started_at, earlier);
   assert.equal((await rena.post('/shift/restaurant', { amount: 500, method: 'cash', stay_id: b.data.id })).status, 200);

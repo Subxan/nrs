@@ -1,3 +1,4 @@
+import { phoneOf } from './phoneField.js';
 import { icon } from './icons.js';
 import { keepKey } from './api.js';
 import { keepDraft } from './draft.js';
@@ -517,7 +518,9 @@ export function handleForm(form, submit, draft = null) {
     const busy = setTimeout(() => { if (btn) btn.textContent = 'Göndərilir…'; }, 1000);
     try {
       keepKey(kept?.retry || retry);
-      if ((await submit(Object.fromEntries(new FormData(form)))) !== false) kept?.saved();
+      const values = Object.fromEntries(new FormData(form));
+      if (form.phone_code) { values.phone = phoneOf(form, true); delete values.phone_code; }
+      if ((await submit(values)) !== false) kept?.saved();
     } catch (err) {
       retry = err.retry || null;
       if (err.retry) kept?.failed(err.retry); else if (kept) kept.retry = null;

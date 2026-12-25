@@ -1,7 +1,7 @@
 // Working without internet. Two parts, both on this computer only:
 // 1. The last answers of the pages reception works on (KEEP): shown when the server can't be reached.
 //    Phone and document numbers are left out. Removed when the person signs out or the session ends.
-// 2. The outbox: what is written meanwhile (check-in, payment, extending, check-out, restaurant, expense, wage)
+// 2. The outbox: what is written meanwhile (check-in, payment, extending, check-out, restaurant, expense, wage, a new reservation)
 //    waits here, shows on those pages at once, and is sent in the same order, with the time it happened, when
 //    the connection is back. Each entry has its key, so it is written once however often it is sent.
 //    Entries stay until the server has them, even over a sign-out; only the person who wrote them sends them.
@@ -9,12 +9,12 @@ import { net, checkNet } from './net.js';
 import { api, sendOnce, noAnswer } from './api.js';
 import { can, session, nowStamp, today } from './ui.js';
 
-const KEEP = ['/auth/me', '/settings', '/staff/names', '/staff', '/rooms', '/map', '/shift/current', '/stays/active'];
+const KEEP = ['/auth/me', '/settings', '/staff/names', '/staff', '/rooms', '/map', '/shift/current', '/stays/active', '/availability/blocks'];
 const KEPT = 'kept:';
 const MAX_AGE = 24 * 3600 * 1000;
 const BOX = 'outbox';
-const QUEUE = /^\/(stays(\/-?\d+\/(pay|extend|checkout))?|shift\/(restaurant|expense|wage))$/;
-const PRIVATE = new Set(['phone', 'id_document', 'email']);
+const QUEUE = /^\/(stays(\/-?\d+\/(pay|extend|checkout))?|shift\/(restaurant|expense|wage)|reservations)$/;
+const PRIVATE = new Set(['phone', 'id_document', 'fin', 'email']);
 
 const read = (k, or) => { try { return JSON.parse(localStorage.getItem(k)) ?? or; } catch { return or; } };
 const uid = () => session.user?.id ?? 0;
@@ -42,7 +42,7 @@ export function lastRooms() {
 /** Fresh copies of what the shift page and its forms need, in case the connection drops next. */
 export async function refreshKept() {
   if (!can('checkinout') || net.down) return;
-  await Promise.all(['/map', '/shift/current', '/rooms', '/staff'].map((p) => get(p).catch(() => {})));
+  await Promise.all(['/map', '/shift/current', '/rooms', '/staff', ...(can('reservations.view') ? ['/availability/blocks'] : [])].map((p) => get(p).catch(() => {})));
 }
 
 /** GET. For the pages in KEEP: the last answer, with the waiting entries added, when the server can't be reached. */
@@ -52,14 +52,15 @@ export async function get(path) {
   const old = key && kept(key);
   const at = Date.now();
   const stay = /^\/stays\/(-?\d+)$/.exec(path);
+  const free = /^\/availability\?check_in=([\d-]+)&check_out=([\d-]+)(?:&exclude=(\d+))?$/.exec(path);
   if (stay && stay[1] < 0) { const s = stayOffline(Number(stay[1])); if (s) return s; }
   try {
-    const data = await api(path, old || stay ? { timeout: 8000 } : {});
+    const data = await api(path, old || stay || free ? { timeout: 8000 } : {});
     if (key) keep(key, data, at);
     return data;
   } catch (e) {
     if (!e.network) throw e;
-    const from = old ? overlay(key, old) : stay ? stayOffline(Number(stay[1])) : null;
+    const from = old ? overlay(key, old) : stay ? stayOffline(Number(stay[1])) : free ? availability(free[1], free[2], Number(free[3] || 0)) : null;
     if (!from) throw e;
     // Only slow, not down: draw the page again with fresh data as soon as the server answers.
     checkNet().then((ok) => { if (ok) setTimeout(() => window.dispatchEvent(new Event('data-changed')), 3000); });
@@ -112,11 +113,18 @@ const refuse = (code, message) => Object.assign(new Error(message), { code });
 function enqueue(path, body, key) {
   const shift = kept('/shift/current')?.data;
   const map = kept('/map');
+  const booking = path === '/reservations';
   if (!shift || !map) throw noAnswer('POST');
-  if (!shift.open || shift.mine === false) throw new Error('İnternet yoxdur və növbə sizdə açıq deyil. İnternetsiz yalnız öz açıq növbənizə yazmaq olur.');
+  if (booking && !body.deposit) { /* no money: the shift doesn't matter */ } else if (!shift.open || shift.mine === false) throw new Error('İnternet yoxdur və növbə sizdə açıq deyil. İnternetsiz yalnız öz açıq növbənizə yazmaq olur.');
   const item = { key, user: uid(), who: session.user?.username || '', at: nowStamp(), path, body };
   let result = { queued: true };
-  if (path === '/stays') {
+  if (booking) {
+    const room = availability(body.check_in, body.check_out)?.find((r) => r.id === body.room_id);
+    if (!room) throw noAnswer('POST');
+    if (!room.available) throw refuse('', `Otaq ${room.number} bu tarixlərdə boş deyil — ${room.conflict.guest_name}.`);
+    item.room = { number: room.number, rate: room.rate };
+    result = { queued: true, room_number: room.number };
+  } else if (path === '/stays') {
     const room = overlay('/map', map).rooms.find((r) => r.id === body.room_id);
     // The questions the server would ask.
     if (room?.occupant) throw refuse('', `Otaq ${room.number} doludur (${room.occupant.guest_name}).`);
@@ -186,10 +194,10 @@ async function send() {
       const saved = await api(path, { method: 'POST', body, key: i.key, happened: i.now ? null : i.at });
       change(i.key, (x, b) => {
         x.sentAt = Date.now();
-        delete x.body.phone;
+        for (const k of PRIVATE) delete x.body[k];
         if (x.tmp) b.ids[x.tmp] = saved.id;
         // Shown on the kept pages until these are newer than the entry itself.
-        const oldest = Math.min(...['/map', '/shift/current', '/stays/active'].map((p) => kept(p)?.at ?? Infinity));
+        const oldest = Math.min(...['/map', '/shift/current', '/stays/active', '/availability/blocks'].map((p) => kept(p)?.at ?? Infinity));
         b.items = b.items.filter((y) => waiting(y) || y.sentAt > oldest);
         b.ids = Object.fromEntries(Object.entries(b.ids).slice(-200));
       });
@@ -198,7 +206,10 @@ async function send() {
       if (e.network || e.status === 401 || e.status >= 500) break; // again later
       // The guest is in the room already: the question about it was answered at the desk.
       if ((e.code === 'room_dirty' || e.code === 'room_reserved') && !i.body.force) change(i.key, (x) => { x.body.force = true; });
-      else change(i.key, (x) => { x.error = e.message; x.code = e.code; });
+      else if (e.code === 'bad_phone' && i.body.phone) {
+        // Written before the phone field took digits only: the visit is saved, the text goes to the note.
+        change(i.key, (x) => { x.body.notes = [x.body.notes, `Telefon: ${x.body.phone}`].filter(Boolean).join(' · '); x.body.phone = ''; });
+      } else change(i.key, (x) => { x.error = e.message; x.code = e.code; });
     }
   }
   return written;
@@ -233,6 +244,16 @@ function onStays(list, i, ids) {
 
 function onSheet(d, i, ids) {
   const sum = d.summary;
+  if (i.path === '/reservations') {
+    const a = i.body.deposit || 0;
+    const m = i.body.deposit_method || 'cash';
+    if (!a) return;
+    d.shift.last_activity = { at: i.at, by: i.who };
+    sum.reservations += a; sum.income += a; sum.net += a;
+    if (sum.in_by[m] != null) sum.in_by[m] += a;
+    if (m === 'cash' && sum.expected_cash != null) sum.expected_cash += a;
+    return;
+  }
   const before = d.in_house.find((x) => x.id === (ids[stayOf(i)] ?? stayOf(i)));
   onStays(d.in_house, i, ids);
   const take = (part, method, amount) => {
@@ -289,6 +310,13 @@ function onSheet(d, i, ids) {
 }
 
 function onMap(d, i, ids) {
+  if (i.path === '/reservations') {
+    const r = d.rooms.find((x) => x.id === i.body.room_id);
+    if (!r || r.booking || i.body.check_in > d.today || i.body.check_out <= d.today) return;
+    r.booking = { guest_name: i.body.guest_name, adults: Number(i.body.adults) || 1, children: Number(i.body.children) || 0, check_in: i.body.check_in, check_out: i.body.check_out, status: 'booked' };
+    if (!r.occupant) r.state = 'arriving';
+    return;
+  }
   if (!i.path.startsWith('/stays')) return;
   const id = ids[stayOf(i)] ?? stayOf(i);
   const room = d.rooms.find((r) => (i.path === '/stays' ? r.id === i.body.room_id : r.occupant?.kind === 'stay' && r.occupant.id === id));
@@ -312,6 +340,27 @@ function overlay(key, { at, data }) {
   if (apply) for (const i of box.items) if (i.user === uid() && !i.error && (waiting(i) || i.sentAt > at)) apply(d, i, box.ids);
   if (key === '/stays/active') d.now = nowStamp();
   return d;
+}
+
+/** The rooms for these dates as last known (the server's /availability), with what was written since; null if unknown. */
+export function availability(from, to, exclude = 0) {
+  const k = kept('/availability/blocks');
+  const map = lastRooms();
+  if (!k || !map) return null;
+  const now = today();
+  const tomorrow = plusHours(`${now} 12:00`, 24).slice(0, 10);
+  const later = (a, b) => (a > b ? a : b);
+  const busy = k.data.filter((b) => b.id !== exclude && b.check_in < to && (b.status === 'checked_in' ? later(b.check_out, tomorrow) : b.check_out) > from);
+  for (const { occupant: o, id } of map.rooms) {
+    if (o?.kind === 'stay' && from <= later(o.due_at.slice(0, 10), now) && to > now) busy.push({ room_id: id, guest_name: `${o.guest_name} (12 saat)` });
+  }
+  for (const i of load().items) {
+    if (i.path === '/reservations' && !i.error && (waiting(i) || i.sentAt > k.at) && i.body.check_in < to && i.body.check_out > from) busy.push(i.body);
+  }
+  return map.rooms.map((r) => {
+    const c = busy.find((x) => x.room_id === r.id);
+    return { ...r, available: !c, conflict: c || null };
+  });
 }
 
 /** One guest's window without internet: what the shift page knows about them. */

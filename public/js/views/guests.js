@@ -1,5 +1,6 @@
 // Qonaqlar: the guest base for the administrator / manager ('guests' permission). Reception never sees this
 // list; they only search for a guest while filling in a stay or reservation.
+import { phoneInput } from '../phoneField.js';
 import { get, put } from '../api.js';
 import { esc, money, fmtDate, fmtStamp, empty, openModal, handleForm, toast, statusBadge, settings, confirmDialog } from '../ui.js';
 import { icon } from '../icons.js';
@@ -97,7 +98,7 @@ async function guestProfile(el, ctx, id) {
       <header class="page-head">
         <div><a class="back" href="#/guests">${icon('back')} Qonaqlar</a>
           <h1>${esc(g.name)} ${g.regular ? '<span class="badge dm-badge" title="Daimi müştəri — tez-tez gələn qonaq">DM</span>' : ''}${g.blacklisted ? ' <span class="badge black-badge" title="Qara siyahı: rəhbərin icazəsi olmadan yerləşdirilmir və bron edilmir">qara siyahı</span>' : ''}</h1>
-          <p class="sub">${[g.phone, g.id_document, g.email].filter(Boolean).map(esc).join(' · ') || 'əlaqə məlumatı yoxdur'}</p></div>
+          <p class="sub">${[g.phone, g.id_document, g.fin && `FİN ${g.fin}`, g.email].filter(Boolean).map(esc).join(' · ') || 'əlaqə məlumatı yoxdur'}</p></div>
         <div class="btn-row"><button class="btn" data-edit data-icon="user">Düzəliş</button>
           <button class="btn ${g.blacklisted ? '' : 'danger-ghost'}" data-black data-icon="ban">${g.blacklisted ? 'Qara siyahıdan çıxar' : 'Qara siyahıya sal'}</button></div>
       </header>
@@ -133,8 +134,9 @@ function editGuest(g) {
       <form class="form">
         <label class="field"><span>Ad Soyad *</span><input name="name" value="${esc(g.name)}" required></label>
         <div class="grid-2">
-          <label class="field"><span>Telefon</span><input name="phone" value="${esc(g.phone)}" inputmode="tel"></label>
-          <label class="field"><span>Şəxsiyyət vəsiqəsi / pasport № (FİN)</span><input name="id_document" value="${esc(g.id_document)}"></label>
+          <div class="field"><span>Telefon</span>${phoneInput(g.phone)}</div>
+          <label class="field"><span>Şəxsiyyət vəsiqəsi / pasport №</span><input name="id_document" value="${esc(g.id_document)}"></label>
+          <label class="field"><span>FİN</span><input name="fin" maxlength="7" value="${esc(g.fin)}" autocomplete="off"></label>
           <label class="field"><span>E-poçt</span><input name="email" type="email" value="${esc(g.email)}"></label>
           <label class="field"><span>Daimi müştəri</span><label class="switch"><input type="checkbox" name="regular" value="1" ${g.regular ? 'checked' : ''}><i></i><b>DM</b></label></label>
         </div>
@@ -145,7 +147,7 @@ function editGuest(g) {
       </form>`,
     onMount(el, close) {
       handleForm(el.querySelector('form'), async (v) => {
-        await put(`/guests/${g.id}`, { name: v.name, phone: v.phone, id_document: v.id_document, email: v.email, notes: v.notes, regular: !!v.regular });
+        await put(`/guests/${g.id}`, { name: v.name, phone: v.phone, id_document: v.id_document, fin: v.fin, email: v.email, notes: v.notes, regular: !!v.regular });
         close();
         toast('Qonaq yeniləndi');
         window.dispatchEvent(new Event('data-changed'));
