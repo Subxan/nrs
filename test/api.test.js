@@ -35,8 +35,9 @@ before(async () => {
   });
   await new Promise((resolve) => server.stdout.once('data', resolve));
 });
-after(() => {
-  server.kill();
+after(async () => {
+  // Wait until the server has exited: Windows keeps the database file locked while it runs.
+  if (server.exitCode === null) { server.kill(); await new Promise((r) => server.once('exit', r)); }
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -154,4 +155,42 @@ test('expenses and validation', async () => {
   const fd = (await get('/frontdesk')).data;
   assert.equal(fd.stats.rooms, 33);
   assert.ok(fd.inhouse.length >= 1);
+});
+
+test('the page links its files under a version, so browsers never run old files after a deploy', async () => {
+  const page = await fetch(`http://127.0.0.1:${PORT}/`);
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
+  const html = await page.text();
+  const m = html.match(/src="\/v\/([0-9a-f]+)\/js\/app\.js"/);
+  assert.ok(m, 'app.js is linked under /v/<version>/');
+  assert.match(html, new RegExp(`href="/v/${m[1]}/css/styles\\.css"`));
+  // A versioned file (and a module it imports by a relative path) is served and may be kept for good.
+  for (const f of ['js/app.js', 'js/ui.js', 'css/styles.css']) {
+    const r = await fetch(`http://127.0.0.1:${PORT}/v/${m[1]}/${f}`);
+    assert.equal(r.status, 200, f);
+    assert.match(r.headers.get('cache-control'), /immutable/);
+  }
+  // The plain addresses still work (the service worker, old pages), without the long keep.
+  const plain = await fetch(`http://127.0.0.1:${PORT}/js/app.js`);
+  assert.equal(plain.headers.get('cache-control'), 'no-cache');
+  assert.equal((await fetch(`http://127.0.0.1:${PORT}/v/${m[1]}/../../server.js`)).status === 200, false);
+});
+
+test('the list of files kept for opening without internet is complete and current', async () => {
+  const at = `http://127.0.0.1:${PORT}`;
+  const { version, files } = await (await fetch(`${at}/shell.json`)).json();
+  const html = await (await fetch(`${at}/`)).text();
+  assert.ok(html.includes(`/v/${version}/js/app.js`), 'same version as the page');
+  for (const f of files) assert.equal((await fetch(`${at}/v/${version}${f}`)).status, 200, f);
+  // Every module reached from app.js is in the list, or the program would not start offline.
+  const seen = new Set();
+  const walk = async (f) => {
+    if (seen.has(f)) return;
+    seen.add(f);
+    assert.ok(files.includes(f), `${f} is kept`);
+    const code = await (await fetch(at + f)).text();
+    for (const m of code.matchAll(/from '(\.[^']+)'/g)) await walk(new URL(m[1], at + f).pathname);
+  };
+  await walk('/js/app.js');
+  assert.ok(seen.size > 20);
 });

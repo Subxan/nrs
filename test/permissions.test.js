@@ -56,8 +56,9 @@ before(async () => {
     users[name] = { id: r.data.id, api: as(await login(name)) };
   }
 });
-after(() => {
-  server.kill();
+after(async () => {
+  // Wait until the server has exited: Windows keeps the database file locked while it runs.
+  if (server.exitCode === null) { server.kill(); await new Promise((r) => server.once('exit', r)); }
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -71,6 +72,7 @@ test('first account is an administrator and the default groups exist', async () 
 test('receptionist: reservations, check-in and guest payments, but no finance or accounts', async () => {
   const rena = users.Rena.api;
   const room = (await rena.get('/rooms')).data[0];
+  assert.equal((await rena.post('/shift/open', { opening_cash: 0 })).status, 200); // money needs an open shift
   const res = await rena.post('/reservations', {
     guest_name: 'Guest One', room_id: room.id, check_in: today(), check_out: tomorrow(), deposit: 1000, deposit_method: 'cash',
   });
@@ -88,6 +90,24 @@ test('receptionist: reservations, check-in and guest payments, but no finance or
     assert.equal(r.status, 403, `${m} ${u}`);
     assert.equal(r.data.code, 'forbidden');
   }
+});
+
+test('money entries record who wrote them and who voided them', async () => {
+  const rena = users.Rena.api;
+  const res = (await rena.get('/reservations?status=checked_in')).data.find((r) => r.guest_name === 'Guest One');
+  const pay = await rena.post('/transactions', { type: 'payment', amount: 700, reservation_id: res.id });
+  assert.equal(pay.data.created_by, 'Rena');
+
+  assert.equal((await admin.post(`/transactions/${pay.data.id}/void`)).status, 200);
+  assert.equal((await admin.post(`/transactions/${pay.data.id}/void`)).status, 400, 'cannot void twice');
+  const txs = (await admin.get(`/reservations/${res.id}`)).data.transactions;
+  const voided = txs.find((t) => t.id === pay.data.id);
+  assert.equal(voided.voided, 1);
+  assert.equal(voided.voided_by, 'Boss');
+  assert.match(voided.voided_at, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  const deposit = txs.find((t) => t.category === 'Beh');
+  assert.equal(deposit.created_by, 'Rena');
+  assert.equal(txs.find((t) => t.is_room_charge).created_by, 'Rena', 'room charge is posted by whoever checked the guest in');
 });
 
 test('housekeeping: room status only, and the map hides who the guests are', async () => {

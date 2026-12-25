@@ -1,5 +1,6 @@
 import { get, put, post, del } from '../api.js';
-import { esc, money, toCents, fromCents, settings, can, openModal, confirmDialog, handleForm, toast, HK } from '../ui.js';
+import { esc, money, toCents, fromCents, settings, can, openModal, confirmDialog, handleForm, toast, HK, currencySign, fmtStamp, personName } from '../ui.js';
+import { icon } from '../icons.js';
 import { changed } from '../actions.js';
 import { loadSettings } from '../app.js';
 import { staffSection } from './staff.js';
@@ -7,13 +8,15 @@ import { staffSection } from './staff.js';
 // Tabs, each shown only to people allowed to use it.
 const TABS = [
   ['hotel', 'Otel', 'settings'],
-  ['users', 'İstifadəçilər', 'admin'],
+  ['staff', 'İşçilər', 'finance|admin'],
+  ['groups', 'Qruplar və icazələr', 'admin'],
   ['rooms', 'Otaqlar', 'rooms'],
 ];
 
 export async function settingsPage(el, ctx) {
-  const tabs = TABS.filter(([, , perm]) => can(perm));
-  const tab = tabs.find(([k]) => k === ctx.query.tab)?.[0] || tabs[0]?.[0];
+  const tabs = TABS.filter(([, , perm]) => perm.split('|').some(can));
+  const asked = ctx.query.tab === 'users' ? 'staff' : ctx.query.tab; // old address
+  const tab = tabs.find(([k]) => k === asked)?.[0] || tabs[0]?.[0];
   el.innerHTML = `
     <div class="page">
       <header class="page-head"><div><h1>Ayarlar</h1></div>
@@ -24,8 +27,9 @@ export async function settingsPage(el, ctx) {
     </div>`;
   const body = el.querySelector('[data-body]');
   if (tab === 'hotel') hotelTab(body);
-  else if (tab === 'users') await staffSection(body, ctx);
+  else if (tab === 'groups') await staffSection(body, ctx);
   else if (tab === 'rooms') await roomsTab(body, ctx);
+  else if (tab === 'staff') await staffTab(body, ctx);
 }
 
 function hotelTab(el) {
@@ -36,17 +40,49 @@ function hotelTab(el) {
         <div class="grid-2">
           <label class="field"><span>Otelin adı</span><input name="hotel_name" value="${esc(settings.hotel_name)}" required></label>
           <label class="field"><span>Valyuta kodu</span><input name="currency" value="${esc(settings.currency)}" maxlength="3" required></label>
+          <label class="field"><span>Qalma müddəti (saat)</span><input name="stay_hours" type="number" min="1" max="72" value="${esc(settings.stay_hours || 12)}" required></label>
+          <label class="field"><span>Rezervasiyada giriş saatı</span><input name="checkin_time" placeholder="14:00" maxlength="5" inputmode="numeric" value="${esc(settings.checkin_time || '14:00')}" title="Bu saata qədər bu gün gələn qonağın otağı təmizlənməyibsə, &quot;təmizlik gecikir&quot; xəbərdarlığı çıxır"></label>
+          <label class="field"><span>Saatlıq uzatma qiyməti (${esc(currencySign())})</span><input name="hour_rate" inputmode="decimal" value="${Number(settings.hour_rate) > 0 ? fromCents(settings.hour_rate) : ''}"></label>
         </div>
+        <label class="check"><input type="checkbox" name="blind_count" ${settings.blind_count !== '0' ? 'checked' : ''}>
+          <span><strong>Kor sayım</strong><br><span class="muted">Növbə bağlananda resepşn kassada nə olmalı olduğunu görmür: əvvəl sayır, fərq sonra görünür.
+          "Maliyyə" icazəsi olanlar həmişə görür.</span></span></label>
         <div class="form-error" hidden></div>
         <div class="btn-row"><button type="submit" class="btn primary">Yadda saxla</button></div>
       </form>
-    </section>`;
-  handleForm(el.querySelector('[data-hotel]'), async (v) => {
-    await put('/settings', v);
+    </section>
+    ${can('admin') ? '<section class="card narrow" data-backup></section>' : ''}`;
+  if (can('admin')) backupCard(el.querySelector('[data-backup]'));
+  const hotelForm = el.querySelector('[data-hotel]');
+  handleForm(hotelForm, async (v) => {
+    const f = hotelForm;
+    const hr = String(v.hour_rate ?? '').trim();
+    const cents = hr ? toCents(hr) : '';
+    if (Number.isNaN(cents)) throw new Error('Saatlıq qiyməti düzgün yazın, məs. 5 və ya 2,50');
+    await put('/settings', { ...v, hour_rate: cents, blind_count: f.blind_count.checked ? '1' : '0' });
     await loadSettings();
     toast('Ayarlar saxlanıldı');
     changed();
   });
+}
+
+const sizeText = (b) => (b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} KB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0).replace('.', ',')} MB`);
+async function backupCard(box) {
+  const show = async () => {
+    let b;
+    try { b = await get('/backup/info'); } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+    box.innerHTML = `
+      <header class="card-head"><h2>Ehtiyat nüsxə</h2></header>
+      <p>Bütün məlumat bir faylda: baza (${sizeText(b.db_bytes)}) və qonaqların sənədləri (${b.files} fayl${b.files ? `, ${sizeText(b.files_bytes)}` : ''}).</p>
+      <p class="muted">${b.last_at ? `Son dəfə: ${fmtStamp(b.last_at)}${b.last_by ? ` · ${esc(personName(b.last_by))}` : ''}` : 'Hələ heç vaxt yüklənməyib.'}
+        Hostinq özü nüsxə saxlamır, həftədə bir dəfə yükləyin. Faylda qonaqların şəxsi məlumatı var: heç kimə göndərməyin.</p>
+      <div class="btn-row"><a class="btn primary" href="/api/backup" download data-go>${icon('download')} Bazanı yüklə</a></div>`;
+    box.querySelector('[data-go]').addEventListener('click', () => {
+      toast('Ehtiyat nüsxə hazırlanır, yükləmə indi başlayacaq');
+      setTimeout(() => box.isConnected && show(), 6000);
+    });
+  };
+  await show();
 }
 
 async function roomsTab(el, ctx) {
@@ -58,7 +94,7 @@ async function roomsTab(el, ctx) {
       <header class="card-head"><h2>Otaqlar</h2><span class="count">${rooms.length}</span><span class="spacer"></span>
         <button class="btn small" data-bulk>Növə görə qiymət təyin et</button>
         <button class="btn small primary" data-add>+ Otaq əlavə et</button></header>
-      <div class="table-wrap"><table class="table">
+      <div class="table-wrap"><table data-page class="table">
         <thead><tr><th>Otaq</th><th>Mərtəbə</th><th>Növ</th><th class="num">Maks. nəf.</th><th class="num">Gecəlik qiymət</th><th>Xəritədə yeri</th><th>Status</th><th>Qeydlər</th><th></th></tr></thead>
         <tbody>${rooms.map((r) => `
           <tr>
@@ -66,7 +102,7 @@ async function roomsTab(el, ctx) {
             <td class="num">${r.capacity}</td><td class="num">${money(r.rate)}</td>
             <td class="muted">${r.map_row && r.map_col ? `sıra ${r.map_row} · sütun ${r.map_col}${r.map_span > 1 ? ` · en ${r.map_span}` : ''}` : 'avto'}</td>
             <td>${HK[r.housekeeping]}</td><td class="muted">${esc(r.notes)}</td>
-            <td class="actions"><button class="btn small ghost" data-edit="${r.id}">Düzəliş</button><button class="icon-btn" title="Sil" data-del="${r.id}">×</button></td>
+            <td class="actions"><button class="btn small ghost" data-edit="${r.id}">Düzəliş</button><button class="icon-btn" title="Sil" data-del="${r.id}">${icon('close')}</button></td>
           </tr>`).join('')}</tbody>
       </table></div>
     </section>`;
@@ -77,7 +113,7 @@ async function roomsTab(el, ctx) {
     roomForm(rooms.find((r) => r.id === Number(b.dataset.edit)), types)));
   el.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
     const r = rooms.find((x) => x.id === Number(b.dataset.del));
-    if (!(await confirmDialog(`Otaq ${r.number} silinsin?`, { title: 'Otağı sil', ok: 'Sil', danger: true }))) return;
+    if (!(await confirmDialog(`Otaq ${r.number} silinsin?`, { title: 'Otağı sil', ok: 'Sil', okIcon: 'trash', icon: 'trash', danger: true }))) return;
     try { await del(`/rooms/${r.id}`); toast(`Otaq ${r.number} silindi`); changed(); } catch (e) { toast(e.message, 'error'); }
   }));
 }
@@ -93,7 +129,7 @@ function roomForm(room, types) {
           <label class="field"><span>Mərtəbə</span><input name="floor" type="number" value="${r.floor}" required></label>
           <label class="field"><span>Növ</span><input name="type" value="${esc(r.type)}" list="room-types"><datalist id="room-types">${types.map((t) => `<option value="${esc(t)}">`).join('')}</datalist></label>
           <label class="field"><span>Maks. nəfər</span><input name="capacity" type="number" min="1" value="${r.capacity}"></label>
-          <label class="field"><span>Gecəlik qiymət (${esc(settings.currency)})</span><input name="rate" inputmode="decimal" value="${fromCents(r.rate)}"></label>
+          <label class="field"><span>Gecəlik qiymət (${esc(currencySign())})</span><input name="rate" inputmode="decimal" value="${fromCents(r.rate)}"></label>
           <label class="field span-2"><span>Qeydlər</span><input name="notes" value="${esc(r.notes)}" placeholder="məs. mənzərəli, iki ayrı çarpayı"></label>
         </div>
         <fieldset class="stay">
@@ -128,7 +164,7 @@ function bulkRate(rooms, types) {
       <form class="form">
         <div class="grid-2">
           <label class="field"><span>Otaq növü</span><select name="type">${types.map((t) => `<option>${esc(t)}</option>`).join('')}</select></label>
-          <label class="field"><span>Gecəlik qiymət (${esc(settings.currency)})</span><input name="rate" inputmode="decimal" required></label>
+          <label class="field"><span>Gecəlik qiymət (${esc(currencySign())})</span><input name="rate" inputmode="decimal" required></label>
         </div>
         <p class="hint">Mövcud rezervasiyalar bron edildikləri qiyməti saxlayır.</p>
         <div class="form-error" hidden></div>
@@ -138,11 +174,183 @@ function bulkRate(rooms, types) {
       handleForm(el.querySelector('form'), async (v) => {
         const rate = toCents(v.rate);
         if (isNaN(rate) || v.rate === '') throw new Error('Qiymət rəqəm olmalıdır');
-        const list = rooms.filter((r) => r.type === v.type);
-        for (const r of list) await put(`/rooms/${r.id}`, { ...r, rate });
+        const { updated } = await put('/rooms/rate-by-type', { type: v.type, rate });
         close();
-        toast(`${list.length} otaq yeniləndi`);
+        toast(`${updated} otaq yeniləndi`);
         changed();
+      });
+    },
+  });
+}
+
+// ---------------------------------------------------------------- İşçilər: everyone who works here, and their logins
+async function staffTab(el, ctx) {
+  const admin = can('admin');
+  const [staff, groups, dups] = await Promise.all([get('/staff'), admin ? get('/groups') : [], admin ? get('/staff/duplicates') : []]);
+  if (!ctx.isCurrent()) return;
+  const active = staff.filter((s) => s.active);
+  const logins = staff.filter((s) => s.has_login).length;
+  const loginCell = (s) => {
+    if (!s.has_login) return '<span class="login-chip off" title="Sistemə daxil olmur — yalnız əmək haqqı alır">Girişsiz</span>';
+    if (!admin) return '<span class="login-chip" title="Sistemə daxil olur">Girişi var</span>';
+    return `<span class="login-chip" title="Giriş adı · qrup (icazələr)">${icon('key')}<b>${esc(s.username)}</b> · ${esc(s.group_name)}</span>`;
+  };
+  el.innerHTML = `
+    ${dups.length ? `<section class="card dup-card">
+      <header class="card-head"><h2>${icon('alert')} Eyni adam ola bilər</h2><span class="count">${dups.length}</span></header>
+      <p class="hint">Adları eyni oxunur: biri sistemə daxil olur, o biri yalnız əmək haqqı siyahısındadır. Eyni adamdırsa birləşdirin — ödənişlər də keçir.</p>
+      <ul class="dup-list">${dups.map((d, i) => `
+        <li><div class="dup-pair">
+            <span><strong>${esc(d.other.name)}</strong> <span class="muted">${esc(d.other.role || 'vəzifə yoxdur')} · ${money(d.other.daily_wage)}/gün · girişsiz</span></span>
+            <span class="dup-eq">=</span>
+            <span><strong>${esc(d.login.username)}</strong> <span class="muted">giriş · ${esc(d.login.group_name)}</span></span>
+          </div>
+          <div class="actions"><button class="btn small primary" data-merge="${i}">Birləşdir</button><button class="btn small ghost" data-notdup="${i}">Fərqli adamlardır</button></div></li>`).join('')}</ul>
+    </section>` : ''}
+    <section class="card">
+      <header class="card-head"><h2>İşçilər</h2><span class="count">${active.length}</span>
+        <span class="muted">${logins} nəfər sistemə daxil olur</span><span class="spacer"></span>
+        <button class="btn small primary" data-add data-icon="plus">İşçi əlavə et</button></header>
+      <p class="hint">Hər kəs bu siyahıdadır: növbədə «Əmək haqqı» verəndə buradan seçilir. Sistemdə işləyənlərin (resepşn, xadimə, menecer) həm də girişi olur; aşpaz, mühafizəçi kimi işçilər girişsiz qala bilər.</p>
+      ${staff.length ? `<div class="table-wrap"><table data-page class="table staff-table">
+        <thead><tr><th>Ad</th><th>Vəzifə</th><th class="num">Gündəlik</th><th>Sistemə giriş</th><th></th></tr></thead>
+        <tbody>${staff.map((s) => `
+          <tr class="${s.active ? '' : 'voided'}">
+            <td><strong>${esc(s.name)}</strong>${s.self ? ' <span class="muted">(siz)</span>' : ''}${s.active ? '' : ' <span class="muted">(deaktiv)</span>'}</td>
+            <td>${esc(s.role) || '<span class="muted">—</span>'}</td>
+            <td class="num">${money(s.daily_wage)}</td>
+            <td>${loginCell(s)}</td>
+            <td class="actions">
+              <button class="btn small ghost" data-edit="${s.id}">Düzəliş</button>
+              ${admin && s.has_login ? `<button class="btn small ghost" data-pass="${s.id}" data-icon="key">Şifrə</button>` : ''}
+              ${s.active && !s.self && (admin || !s.has_login) ? `<button class="icon-btn" title="Siyahıdan çıxar" data-del="${s.id}">${icon('close')}</button>` : ''}
+            </td>
+          </tr>`).join('')}</tbody>
+      </table></div>` : '<p class="hint">Hələ işçi yoxdur.</p>'}
+    </section>`;
+
+  const byId = (id) => staff.find((s) => s.id === Number(id));
+  el.querySelector('[data-add]').addEventListener('click', () => staffForm(null, groups, admin, !logins));
+  el.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => staffForm(byId(b.dataset.edit), groups, admin)));
+  el.querySelectorAll('[data-pass]').forEach((b) => b.addEventListener('click', () => passwordForm(byId(b.dataset.pass))));
+  el.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+    const s = byId(b.dataset.del);
+    const msg = s.has_login ? `${s.name} siyahıdan çıxarılsın? Sistemə girişi də silinəcək. Keçmiş ödənişlər tarixçədə qalır.`
+      : `${s.name} siyahıdan çıxarılsın? Keçmiş ödənişlər tarixçədə qalır.`;
+    if (!(await confirmDialog(msg, { title: 'İşçini çıxar', ok: 'Çıxar', okIcon: 'trash', icon: 'trash', danger: true }))) return;
+    try { await del(`/staff/${s.id}`); toast(`${s.name} siyahıdan çıxarıldı`); changed(); } catch (e) { toast(e.message, 'error'); }
+  }));
+  el.querySelectorAll('[data-merge]').forEach((b) => b.addEventListener('click', async () => {
+    const d = dups[Number(b.dataset.merge)];
+    const ok = await confirmDialog(`«${d.other.name}» (${d.other.role || 'vəzifə yoxdur'}) və «${d.login.username}» girişi bir işçi olsun? Ad «${d.other.name}» yazılır, vəzifə girişin qrupuna görə («${d.login.role || d.login.group_name}») qalır, gündəlik məbləğ və keçmiş ödənişlər keçir. Sonra «Düzəliş» ilə dəyişmək olar.`,
+      { title: 'Birləşdir', icon: 'users', tone: 'info', ok: 'Birləşdir' });
+    if (!ok) return;
+    try { await post(`/staff/${d.login.id}/merge`, { other_id: d.other.id }); toast('Birləşdirildi'); changed(); } catch (e) { toast(e.message, 'error'); }
+  }));
+  el.querySelectorAll('[data-notdup]').forEach((b) => b.addEventListener('click', async () => {
+    const d = dups[Number(b.dataset.notdup)];
+    try { await post('/staff/not-duplicate', { a: d.login.id, b: d.other.id }); changed(); } catch (e) { toast(e.message, 'error'); }
+  }));
+}
+
+// Latin login made from a name: "Aynurə Məmmədova" → "aynure".
+const loginFrom = (name) => (String(name || '').split(/\s+/)[0] || '').toLocaleLowerCase('az')
+  .replace(/ə/g, 'e').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ğ/g, 'g').replace(/[^a-z0-9._-]/g, '');
+
+function staffForm(person, groups, admin, first = false) {
+  const s = person || { name: '', role: '', daily_wage: 0, active: 1, has_login: false };
+  const defaultGroup = groups.find((g) => g.name === 'Resepşn') || groups.find((g) => !g.is_admin) || groups[0];
+  const groupSel = (sel) => `<select name="group_id" ${s.self ? 'disabled' : ''}>${groups.map((g) => `<option value="${g.id}" ${g.id === sel ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`;
+  openModal({
+    title: person ? `${s.name} — düzəliş` : 'İşçi əlavə et', icon: 'user', tone: 'info',
+    body: `
+      <form class="form" autocomplete="off">
+        <div class="grid-2">
+          <label class="field"><span>Ad Soyad *</span><input name="name" value="${esc(s.name)}" required></label>
+          <label class="field"><span>Vəzifə</span><input name="role" value="${esc(s.role)}" list="staff-roles" placeholder="məs. Resepşn, Xadimə, Aşpaz">
+            <datalist id="staff-roles"><option value="Resepşn"><option value="Xadimə"><option value="Menecer"><option value="Aşpaz"><option value="Ofisiant"><option value="Mühafizə"></datalist></label>
+          <label class="field"><span>Gündəlik əmək haqqı (${esc(currencySign())})</span><input name="daily_wage" inputmode="decimal" value="${fromCents(s.daily_wage)}"></label>
+          ${person ? `<label class="field"><span>Status</span><label class="switch"><input type="checkbox" name="active" value="1" ${s.active ? 'checked' : ''} ${s.self ? 'disabled' : ''}><i></i><b>Aktiv</b></label></label>` : ''}
+        </div>
+        ${admin ? `
+        <fieldset class="login-box">
+          <label class="switch big"><input type="checkbox" name="has_login" value="1" ${s.has_login ? 'checked' : ''} ${s.self ? 'disabled' : ''}><i></i>
+            <b>Sistemə girişi var</b></label>
+          <p class="hint" data-login-off ${s.has_login ? 'hidden' : ''}>Girişsiz işçi sistemə daxil olmur, yalnız əmək haqqı siyahısındadır.</p>
+          <div data-login ${s.has_login ? '' : 'hidden'}>
+            <div class="grid-2">
+              <label class="field"><span>Giriş adı</span><input name="username" value="${esc(s.username || '')}" ${s.has_login ? 'readonly' : ''} autocapitalize="off"></label>
+              ${first ? '<p class="hint">İlk giriş administrator olur və bundan sonra hamı şifrə ilə daxil olur.</p>'
+                : `<label class="field"><span>Qrup (icazələr)</span>${groupSel(s.group_id || defaultGroup?.id)}</label>`}
+            </div>
+            ${s.has_login ? `<p class="hint">${s.self ? 'Öz girişinizi və qrupunuzu dəyişə bilməzsiniz.' : 'Şifrəni cədvəldəki «Şifrə» düyməsi ilə dəyişin.'}</p>` : `
+            <div class="grid-2">
+              <label class="field"><span>Şifrə</span><input type="password" name="password" autocomplete="new-password" minlength="8"></label>
+              <label class="field"><span>Şifrəni təkrarlayın</span><input type="password" name="password2" autocomplete="new-password"></label>
+            </div>
+            <p class="hint">Ən azı 8 simvol. Xadimə üçün «Təmizlik xidməti» qrupunu seçin: o, yalnız təmizlənəcək otaqları görür.</p>`}
+          </div>
+        </fieldset>` : ''}
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Yadda saxla</button></footer>
+      </form>`,
+    onMount(el, close) {
+      const f = el.querySelector('form');
+      const box = el.querySelector('[data-login]');
+      f.has_login?.addEventListener('change', () => {
+        box.hidden = !f.has_login.checked;
+        el.querySelector('[data-login-off]').hidden = f.has_login.checked;
+        if (f.has_login.checked && !f.username.value) f.username.value = loginFrom(f.name.value);
+      });
+      handleForm(f, async (v) => {
+        const daily_wage = toCents(v.daily_wage);
+        if (isNaN(daily_wage)) throw new Error('Məbləğ rəqəm olmalıdır');
+        const payload = { name: v.name, role: v.role, daily_wage };
+        if (person && !s.self) payload.active = !!v.active;
+        let wantsLogin = false;
+        if (admin && !s.self) {
+          wantsLogin = !!v.has_login;
+          if (wantsLogin && !s.has_login) {
+            if (!v.username) throw new Error('Giriş adını yazın');
+            if (v.password !== v.password2) throw new Error('Şifrələr eyni deyil');
+            payload.login = { username: v.username, password: v.password, group_id: v.group_id ? Number(v.group_id) : null };
+          } else if (wantsLogin && s.has_login) {
+            payload.login = { group_id: Number(v.group_id) };
+          } else if (!wantsLogin && s.has_login) {
+            const ok = await confirmDialog(`${s.name} artıq sistemə daxil ola bilməyəcək («${s.username}» girişi silinir). İşçi siyahıda qalır.`,
+              { title: 'Girişi sil', icon: 'lock', tone: 'warn', ok: 'Girişi sil', danger: true });
+            if (!ok) return;
+            payload.login = false;
+          }
+        }
+        const saved = person ? await put(`/staff/${person.id}`, payload) : await post('/staff', payload);
+        close();
+        toast('Yadda saxlanıldı');
+        // The very first login turns sign-in on for everyone.
+        if (saved?.first_login) location.reload(); else changed();
+      });
+    },
+  });
+}
+
+function passwordForm(s) {
+  openModal({
+    title: `${s.name} — şifrəni dəyiş`, subtitle: `Giriş adı: ${s.username}`, icon: 'key', tone: 'info',
+    body: `
+      <form class="form">
+        <label class="field"><span>Yeni şifrə</span><input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
+        <label class="field"><span>Şifrəni təkrarlayın</span><input type="password" name="password2" autocomplete="new-password" required></label>
+        <p class="hint">Ən azı 8 simvol. Şifrə dəyişəndə bu işçi bütün cihazlardan çıxarılır.</p>
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Yadda saxla</button></footer>
+      </form>`,
+    onMount(el, close) {
+      handleForm(el.querySelector('form'), async (v) => {
+        if (v.password !== v.password2) throw new Error('Şifrələr eyni deyil');
+        await put(`/staff/${s.id}/password`, { password: v.password });
+        close();
+        toast('Şifrə dəyişdirildi');
+        if (s.self) location.reload();
       });
     },
   });

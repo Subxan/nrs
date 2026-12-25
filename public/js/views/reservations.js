@@ -51,7 +51,7 @@ export async function reservationList(el, ctx) {
     if (!ctx.isCurrent()) return;
     const box = el.querySelector('[data-results]');
     box.innerHTML = rows.length ? `
-      <div class="table-wrap"><table class="table">
+      <div class="table-wrap"><table data-page class="table">
         <thead><tr><th>#</th><th>Ad Soyad</th><th>Telefon</th><th>Otaq</th><th>Giriş</th><th>Çıxış</th>
           <th class="num">Gecə</th><th class="num">Nəf.</th><th>Status</th><th class="num">Cəmi</th><th class="num">Borc</th></tr></thead>
         <tbody>${rows.map((r) => `

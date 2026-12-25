@@ -4,9 +4,13 @@ import path from 'node:path';
 
 const DB_PATH = process.env.DB_PATH || path.join(process.cwd(), 'data', 'hotel.db');
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+/** The folder that holds the database; uploaded files go in its uploads/ subfolder. */
+export const DATA_DIR = path.dirname(DB_PATH);
 
 export const db = new DatabaseSync(DB_PATH);
-db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+// busy_timeout: when another process (a command-line script, the old version during a deploy) is writing,
+// wait up to 5 seconds instead of failing at once.
+db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 
 // All money is stored as integer cents (qəpik) to avoid rounding errors.
 db.exec(`
@@ -77,7 +81,34 @@ if (!roomCols.includes('map_row')) {
            ALTER TABLE rooms ADD COLUMN map_span INTEGER NOT NULL DEFAULT 1;`);
 }
 
-const DEFAULT_SETTINGS = { hotel_name: 'Otelim', currency: 'AZN' };
+// An extra hour costs 10 ₼. A blank price saved before this default existed is set to it once.
+if (!db.prepare("SELECT 1 FROM settings WHERE key = 'hour_rate_10'").get()) {
+  tx(() => {
+    db.exec("DELETE FROM settings WHERE key = 'hour_rate' AND value = ''");
+    db.exec("INSERT INTO settings(key, value) VALUES ('hour_rate_10', '1')");
+  });
+}
+
+// A nightly guest staying on by the hour: until when ("YYYY-MM-DD HH:MM"); empty = the usual check-out time.
+if (!db.prepare('PRAGMA table_info(reservations)').all().some((c) => c.name === 'late_until')) {
+  db.exec(`ALTER TABLE reservations ADD COLUMN late_until TEXT NOT NULL DEFAULT ''`);
+}
+
+// Where a booking came from (walk-in, phone, Booking.com…), for reports.
+if (!db.prepare('PRAGMA table_info(reservations)').all().some((c) => c.name === 'source')) {
+  db.exec(`ALTER TABLE reservations ADD COLUMN source TEXT NOT NULL DEFAULT ''`);
+}
+
+// Who wrote and who voided each money entry. Names are stored as text so they survive deleting the account.
+const txCols = db.prepare('PRAGMA table_info(transactions)').all().map((c) => c.name);
+if (!txCols.includes('created_by')) {
+  db.exec(`ALTER TABLE transactions ADD COLUMN created_by TEXT NOT NULL DEFAULT '';
+           ALTER TABLE transactions ADD COLUMN voided_by TEXT;
+           ALTER TABLE transactions ADD COLUMN voided_at TEXT;`);
+}
+
+// hour_rate: price of one extra hour, in qəpik (10 ₼). checkout_time: when a nightly booking's last day ends.
+const DEFAULT_SETTINGS = { hotel_name: 'Otelim', currency: 'AZN', hour_rate: '1000', checkout_time: '12:00' };
 
 export function getSettings() {
   const rows = db.prepare('SELECT key, value FROM settings').all();
@@ -112,7 +143,33 @@ if (db.prepare('SELECT COUNT(*) AS n FROM rooms').get().n === 0) {
   ];
   const insert = db.prepare('INSERT INTO rooms(number, floor, type, capacity, rate) VALUES (?, ?, ?, ?, ?)');
   tx(() => {
-    for (const n of numbers) insert.run(String(n), Math.floor(n / 100), 'Standart', 2, 5000);
+    for (const n of numbers) insert.run(String(n), Math.floor(n / 100), 'Standart', 2, 3000);
+  });
+}
+
+// The first version seeded every room at 50.00; the hotel's real price is 30.00. Rooms still all at the
+// untouched seed price are moved to 30.00 once. Prices anyone has changed are left alone.
+if (!db.prepare("SELECT 1 FROM settings WHERE key = 'rate_30'").get()) {
+  tx(() => {
+    const r = db.prepare('SELECT COUNT(*) AS n, SUM(rate = 5000) AS seed FROM rooms').get();
+    if (r.n > 0 && r.n === r.seed) db.exec('UPDATE rooms SET rate = 3000');
+    db.exec("INSERT INTO settings(key, value) VALUES ('rate_30', '1')");
+  });
+}
+
+// Rooms 311–313 (connecting rooms) cost 60.00. Set once, only where nobody has changed the price yet.
+// Their type stays "Standart": the hotel doesn't want "Connector" shown. An early version of this step set
+// it, so that is undone once too.
+if (!db.prepare("SELECT 1 FROM settings WHERE key = 'rate_connector_60'").get()) {
+  tx(() => {
+    db.exec(`UPDATE rooms SET rate = 6000 WHERE number IN ('311', '312', '313') AND rate = 3000`);
+    db.exec("INSERT INTO settings(key, value) VALUES ('rate_connector_60', '1')");
+  });
+}
+if (!db.prepare("SELECT 1 FROM settings WHERE key = 'connector_type_off'").get()) {
+  tx(() => {
+    db.exec(`UPDATE rooms SET type = 'Standart' WHERE type = 'Connector'`);
+    db.exec("INSERT INTO settings(key, value) VALUES ('connector_type_off', '1')");
   });
 }
 
