@@ -1,23 +1,8 @@
-// Reads the guest's details from a photo of an ID card or passport, on this server (the photo is not sent
-// anywhere else and is not kept by this step). The text comes from the tesseract program (see Dockerfile);
-// where it isn't installed, the forms work as before and nothing is read.
+// Finds the guest's details in the text read from a photo of an ID card or passport (idImage.js).
 // - The back of an ID card and the photo page of a passport have lines of letters, digits and "<" (the MRZ).
 //   Its check digits tell whether the number, FİN and dates were read right.
 // - The front of an Azerbaijani card gives the name with its own letters (MƏMMƏDOV; the MRZ says MAMMADOV).
 // What was read is only a suggestion: reception sees it in the form and saves it.
-import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { HttpError } from './util.js';
-import { decodeFile, isReception } from './files.js';
-import { DATA_DIR } from './db.js';
-
-// On Windows the installer doesn't put it on the PATH; the Azerbaijani language file can be in data/tessdata.
-const WINDOWS = 'C:\\Program Files\\Tesseract-OCR\\tesseract.exe';
-const PROGRAM = process.env.TESSERACT || (process.platform === 'win32' && fs.existsSync(WINDOWS) ? WINDOWS : 'tesseract');
-const OWN_DATA = path.join(DATA_DIR, 'tessdata');
-const DATA = !process.env.TESSDATA_PREFIX && fs.existsSync(path.join(OWN_DATA, 'eng.traineddata')) ? { TESSDATA_PREFIX: OWN_DATA } : {};
-const TIMEOUT = 20000;
 
 // ------------------------------------------------------------------ the MRZ
 const TO_DIGIT = { O: '0', Q: '0', D: '0', I: '1', L: '1', Z: '2', S: '5', G: '6', B: '8' };
@@ -118,31 +103,52 @@ export function parseMrz(text) {
 }
 
 // ------------------------------------------------------------------ the front of an Azerbaijani card
-const LABEL = /soyad|surname|\bad[ıi]\b|\bname|given|\bata\b|patronymic|father|do[ğg]um|birth|cins|\bsex\b|v[əe]t[əe]nda|national|f[əe]rdi|personal|identi|etibar|expiry|imza|signature|respublika|republic|v[əe]siq|card|az[əe]rba|seriya|ver[ıi]l/i;
-const nameText = (s) => {
-  const words = s.replace(/[^A-ZƏÖÜÇŞĞİ\s-]/g, ' ').split(/\s+/).filter((w) => w.length > 1);
-  return words.length ? title(words.slice(0, 2).join(' ')) : '';
-};
+// The card's own words, also when a letter or two of them is misread ("GİVEN NAM", "PATRONYMlC"): these must
+// never be taken for somebody's name. Compared without the dots and tails of the letters.
+const plain = (s) => s.toLocaleUpperCase('az').replace(/[ƏİÖÜŞĞÇ]/g, (c) => ({ Ə: 'E', İ: 'I', Ö: 'O', Ü: 'U', Ş: 'S', Ğ: 'G', Ç: 'C' })[c] ?? c);
+const OWN = ('SOYADI SURNAME GIVEN NAMES NAME FIRST ATASININ PATRONYMIC FATHER DOGUM TARIXI DATE BIRTH CINSI VETENDASLIGI NATIONALITY '
+  + 'FERDI IDENTIFIKASIYA NOMRESI PERSONAL NUMBER AZERBAYCAN RESPUBLIKASI REPUBLIC AZERBAIJAN SEXSIYYET VESIQESI VESIQENIN IDENTITY CARD '
+  + 'ETIBARLIDIR EXPIRY IMZA SIGNATURE HOLDER SERIYA VERILME ISSUE AUTHORITY').split(' ');
+function near(a, b, max) { // at most `max` letters different
+  if (Math.abs(a.length - b.length) > max) return false;
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length] <= max;
+}
+const isWord = (w, own) => w === own || (own.length >= 4 && near(w, own, own.length >= 8 ? 2 : 1)) || (w.length >= 3 && own.length <= 8 && own.startsWith(w));
+const ownWord = (w) => { const p = plain(w); return p === 'ADI' || p === 'SEX' || OWN.some((o) => isWord(p, o)); };
+const says = (line, ...words) => line.split(/[^\p{L}]+/u).some((w) => w.length > 2 && words.some((o) => isWord(plain(w), o)));
+
+const FATHER = /(^|\s)(O[ĞG]LU|Q[Iİ]Z[Iİ])(\s|$)/;
+/** A name printed on this line in capitals, or ''. Beside a label only if the label is in small letters. */
+function nameText(line) {
+  if (/\d/.test(line)) return '';
+  const words = line.split(/[^\p{L}-]+/u).filter((w) => w.length > 1);
+  const label = words.some(ownWord);
+  if (label && !words.some((w) => ownWord(w) && /\p{Ll}{2}/u.test(w))) return '';
+  const rest = words.filter((w) => !ownWord(w) && /^[A-ZƏÖÜÇŞĞİ-]+$/.test(w));
+  if (rest.join('').length < 3 || (!label && rest.length < words.length - 1)) return '';
+  // After ə, e, i, ö, ü a name has "i": the dot of İ is easily lost.
+  return title(rest.slice(0, 2).join(' ')).replace(/([əeiöü][^aıouəeiöü\s-]{1,2})ı/gi, '$1i').replace(/lıyev/g, 'liyev');
+}
 /** What the printed side says: name (own letters), number, FİN. Nothing here has a check digit. */
 export function parseFront(text) {
   const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
-  // The value is on the label's own line or on one of the next two.
-  const after = (label, not = /$^/) => {
-    const i = lines.findIndex((l) => label.test(l) && !not.test(l));
-    if (i < 0) return '';
-    const own = nameText(lines[i].replace(/^.*[:/]\s*(?:surname|given names?|names?|first name)?/i, ''));
-    if (own && !LABEL.test(own)) return own;
-    for (const l of lines.slice(i + 1, i + 3)) if (!LABEL.test(l)) { const v = nameText(l); if (v) return v; }
-    return '';
-  };
-  let last = after(/soyad|surname/i);
-  let first = after(/(^|[^\p{L}])ad[ıi]($|[^\p{L}])|given|first name/iu, /soyad|surname|\bata\b|father|patronymic/i);
-  // The small labels weren't read: the capitals above "… OĞLU / QIZI" (the father's name) are the name and surname.
-  if (!last || !first) {
-    const caps = lines.filter((l) => !LABEL.test(l) && !/\d/.test(l) && (l.match(/[A-ZƏÖÜÇŞĞİ]/g) || []).length >= 3 && !/[a-zəöüçşğı]{2}/.test(l));
-    const father = caps.findIndex((l) => /\b(O[ĞG]LU|QIZI|Q[Iİ]Z[Iİ])\b/.test(l));
-    if (father >= 2) { last ||= nameText(caps[father - 2]); first ||= nameText(caps[father - 1]); }
-  }
+  // From top to bottom: surname, name, the father's name ("… OĞLU / QIZI").
+  const top = lines.findIndex((l) => says(l, 'SOYADI', 'SURNAME'));
+  const father = lines.findIndex((l) => says(l, 'ATASININ', 'PATRONYMIC', 'FATHER') || FATHER.test(l.toLocaleUpperCase('az')));
+  const label = lines.findIndex((l, i) => i !== top && i !== father && says(l, 'GIVEN', 'NAMES', 'ADI') && !says(l, 'SOYADI', 'SURNAME', 'ATASININ', 'PATRONYMIC'));
+  const names = lines.map((l, i) => [nameText(l), i]).filter(([v, i]) => v && i >= top && (father < 0 || i < father));
+  let last = ''; let first = '';
+  if (label >= 0) {
+    first = names.find(([, i]) => i >= label)?.[0] || '';
+    last = names.filter(([, i]) => i < label).at(top >= 0 ? 0 : -1)?.[0] || '';
+  } else if (top >= 0 && names.length) [last, first = ''] = names.map(([v]) => v);
+  else if (father >= 0 && names.length >= 2) [last, first] = names.slice(-2).map(([v]) => v);
   const flat = lines.join('\n');
   const old = /\bA[Z2]E\s*[N№]?[°ºo.:]?\s*(\d{8})\b/.exec(flat);
   const aa = /\b(A[A-Z])\s?(\d{7})\b/.exec(flat);
@@ -168,71 +174,4 @@ export function combine(mrz, front) {
     birth: mrz?.birth || '', expiry: mrz?.expiry || '', country: mrz?.country || '',
   };
   return r.name || r.number || r.fin ? r : null;
-}
-
-// ------------------------------------------------------------------ the program
-function run(args, input) {
-  return new Promise((resolve, reject) => {
-    const p = spawn(PROGRAM, args, { windowsHide: true, env: { ...process.env, ...DATA, OMP_THREAD_LIMIT: '1' }, stdio: ['pipe', 'pipe', 'ignore'] });
-    const timer = setTimeout(() => p.kill('SIGKILL'), TIMEOUT);
-    const out = [];
-    p.stdout.on('data', (d) => out.push(d));
-    p.stdin.on('error', () => {}); // it ended before reading everything
-    p.on('error', (e) => { clearTimeout(timer); reject(e); });
-    p.on('close', (code) => { clearTimeout(timer); if (code === 0) resolve(Buffer.concat(out).toString('utf8')); else reject(new Error(`tesseract: ${code}`)); });
-    p.stdin.end(input);
-  });
-}
-
-let languages; // null: the program isn't here
-export async function reader() {
-  languages ??= run(['--list-langs']).then((t) => t.split(/\s+/)).catch(() => null);
-  const list = await languages;
-  return list && list.includes('eng') ? list : null;
-}
-
-// ID_TRACE=1 (on a developer's computer): the shape of what was read, for finding out why a card isn't. Letters
-// become A / a and digits 9, only the card's own labels stay: nobody's details are in the log.
-function trace(what, text) {
-  if (!process.env.ID_TRACE) return;
-  const shape = (l) => l.split(/(\s+)/).map((w) => (LABEL.test(w) && !/[A-ZƏÖÜÇŞĞİ<\d]{2}/.test(w) ? w : w.replace(/\p{Lu}/gu, 'A').replace(/\p{Ll}/gu, 'a').replace(/\d/g, '9'))).join('');
-  console.log(`[id ${what}]\n${text.split('\n').filter((l) => l.trim()).map((l) => `  ${shape(l)}`).join('\n')}`);
-}
-
-export async function readPhoto(buf, list) {
-  const mrzText = await run(['stdin', 'stdout', '-l', 'eng', '--psm', '6', '-c', 'tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<'], buf);
-  const mrz = parseMrz(mrzText);
-  trace('mrz', mrzText);
-  if (mrz && mrz.number_ok && mrz.name && mrz.kind === 'card') return combine(mrz, { name: '', number: '', fin: '' }); // the back: nothing else to read
-  const text = await run(['stdin', 'stdout', '-l', list.includes('aze') ? 'aze+eng' : 'eng', '--psm', '11'], buf);
-  trace('text', text);
-  const front = parseFront(text);
-  return combine(mrz, front);
-}
-
-// One photo at a time: reading takes a second or more of the processor.
-let last = Promise.resolve();
-let waiting = 0;
-
-export function registerIdCardRoutes({ route, forbidden }) {
-  // body: { data: base64 photo } → { available, found: { name, number, fin, birth, expiry, … } or null }
-  route('POST', '/api/id/read', 'any', async ({ body, user }) => {
-    if (!isReception(user)) throw forbidden();
-    const { buf, kind } = decodeFile(body.data);
-    const list = await reader();
-    if (!list) return { available: false, found: null };
-    if (kind.mime === 'application/pdf') return { available: true, found: null };
-    if (waiting >= 4) throw new HttpError(429, 'Server məşğuldur, vəsiqə oxunmadı');
-    waiting++;
-    const turn = last.then(async () => {
-      const start = Date.now();
-      const r = await readPhoto(buf, list);
-      // Which parts were read and how long it took; never the details themselves.
-      const part = (k) => (r?.[k] ? (r[`${k}_ok`] ? 'checked' : 'read') : 'no');
-      console.log(`[id] ${Date.now() - start} ms, name: ${r?.name_from || 'no'}, number: ${part('number')}, fin: ${part('fin')}`);
-      return r;
-    });
-    last = turn.catch(() => {});
-    try { return { available: true, found: await turn }; } catch (e) { console.log(`[id] failed: ${e.message}`); return { available: true, found: null }; } finally { waiting--; }
-  });
 }

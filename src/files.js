@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { db, DATA_DIR } from './db.js';
-import { HttpError, nowStamp, str, int } from './util.js';
+import { HttpError, nowStamp, str, int, oneOf } from './util.js';
 import { can } from './auth.js';
 
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
@@ -32,6 +32,12 @@ CREATE INDEX IF NOT EXISTS idx_files_guest ON guest_files(guest_id);
 CREATE INDEX IF NOT EXISTS idx_files_res ON guest_files(reservation_id);
 `);
 
+// Which document it is (added later: earlier files have ''). doc_note says what an "other" document is.
+const have = new Set(db.prepare('PRAGMA table_info(guest_files)').all().map((c) => c.name));
+for (const c of ['doc_type', 'doc_note']) if (!have.has(c)) db.exec(`ALTER TABLE guest_files ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
+/** Codes; their names are in public/js/docTypes.js. */
+export const DOC_TYPES = ['id', 'passport', 'mygov', 'license', 'military', 'other'];
+
 const KINDS = [
   { mime: 'image/jpeg', ext: '.jpg', magic: [0xff, 0xd8, 0xff] },
   { mime: 'image/png', ext: '.png', magic: [0x89, 0x50, 0x4e, 0x47] },
@@ -40,7 +46,7 @@ const KINDS = [
 ];
 const kindOf = (buf) => KINDS.find((k) => (k.test ? k.test(buf) : k.magic.every((x, i) => buf[i] === x)));
 
-const COLS = 'id, guest_id, reservation_id, stay_id, name, mime, size, created_at, created_by';
+const COLS = 'id, guest_id, reservation_id, stay_id, name, mime, size, doc_type, doc_note, created_at, created_by';
 export const filesOfGuest = (id) => db.prepare(`SELECT ${COLS} FROM guest_files WHERE guest_id = ? ORDER BY id DESC`).all(id);
 export const filesOfReservation = (id) => db.prepare(`SELECT ${COLS} FROM guest_files WHERE reservation_id = ? ORDER BY id DESC`).all(id);
 
@@ -64,7 +70,7 @@ export function decodeFile(data) {
 }
 
 export function registerFileRoutes({ route, forbidden, who }) {
-  // body: { data: base64, name, reservation_id?, stay_id? }
+  // body: { data: base64, name, doc_type?, doc_note?, reservation_id?, stay_id? }
   route('POST', '/api/guests/:id/files', 'any', ({ params, body, user }) => {
     if (!isReception(user)) throw forbidden();
     const guestId = int(params.id, 'id');
@@ -77,14 +83,16 @@ export function registerFileRoutes({ route, forbidden, who }) {
     if (stayId && !db.prepare('SELECT 1 FROM stays WHERE id = ? AND guest_id = ?').get(stayId, guestId)) {
       throw new HttpError(400, 'Giriş bu qonağa aid deyil');
     }
+    const docType = body.doc_type ? oneOf(body.doc_type, DOC_TYPES, 'Sənədin növü') : '';
+    const docNote = docType === 'other' ? str(body.doc_note, 80) : '';
     const { buf, kind } = decodeFile(body.data);
     const name = (str(body.name, 120) || 'sened').replace(/[\\/:*?"<>|\r\n]/g, '_');
     const stored = crypto.randomBytes(16).toString('hex') + kind.ext;
     fs.mkdirSync(UPLOAD_DIR, { recursive: true });
     fs.writeFileSync(path.join(UPLOAD_DIR, stored), buf);
     try {
-      const { lastInsertRowid } = db.prepare(`INSERT INTO guest_files(guest_id, reservation_id, stay_id, name, mime, size, stored, created_at, created_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(guestId, reservationId, stayId, name, kind.mime, buf.length, stored, nowStamp(), who(user));
+      const { lastInsertRowid } = db.prepare(`INSERT INTO guest_files(guest_id, reservation_id, stay_id, name, mime, size, stored, created_at, created_by, doc_type, doc_note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(guestId, reservationId, stayId, name, kind.mime, buf.length, stored, nowStamp(), who(user), docType, docNote);
       return db.prepare(`SELECT ${COLS} FROM guest_files WHERE id = ?`).get(lastInsertRowid);
     } catch (e) {
       fs.rmSync(path.join(UPLOAD_DIR, stored), { force: true });

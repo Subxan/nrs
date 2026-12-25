@@ -21,14 +21,15 @@ function show(title, text = '', tone = '') {
   if ($('title').textContent !== title) $('title').textContent = title;
   $('title').className = tone;
   $('text').textContent = text;
+  $('shoot').firstChild.data = sent ? 'Daha bir şəkil çək' : 'Şəkil çək';
   $('shoot').hidden = !job || busy || over || !!failed;
   $('again').hidden = !failed || busy || over;
 }
 
 function showReady() {
   if (!job) show(sent ? 'Göndərildi ✓' : 'Telefon qoşuludur', 'Növbəti şəkil üçün kompüterdə "Telefonla çək" basın.', sent ? 'good' : '');
-  else if (sent) show('Göndərildi ✓', 'Arxa üzünü də çəkə bilərsiniz.', 'good');
-  else show('Vəsiqəni çəkin', 'Bütün vəsiqə kadrda olsun, işıq əks etməsin.');
+  else if (sent) show('Göndərildi ✓', 'Lazımdırsa, digər üzünü və ya səhifəni də çəkin.', 'good');
+  else show('Sənədi çəkin', 'Bütün sənəd kadrda olsun, işıq əks etməsin.');
 }
 
 const unpaired = (e) => {

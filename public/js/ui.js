@@ -384,7 +384,7 @@ export function openModal({ title, body, wide = false, onMount, onClose, icon: i
       <header class="modal-head">
         ${ic ? `<span class="mh-icon tone-${tone}">${icon(ic)}</span>` : ''}
         <div class="mh-text"><h2>${esc(title)}</h2>${subtitle ? `<p class="mh-sub">${esc(subtitle)}</p>` : ''}</div>
-        <button type="button" class="icon-btn mh-close" data-close aria-label="Bağla">×</button>
+        <button type="button" class="icon-btn mh-close" data-close aria-label="Bağla">${icon('close')}</button>
       </header>
       <div class="modal-body">${body}</div>
     </div>`;
@@ -462,7 +462,7 @@ export function showAlert(title, items = [], ms = 6000) {
   el.className = 'top-alert';
   el.setAttribute('role', 'alert');
   el.innerHTML = `${icon('alert')}<div><strong>${esc(title)}</strong>${items.length ? `<span>${items.map(esc).join(', ')}</span>` : ''}</div>
-    <button type="button" class="top-alert-x" aria-label="Bağla">×</button>`;
+    <button type="button" class="top-alert-x" aria-label="Bağla">${icon('close')}</button>`;
   const timer = setTimeout(() => hideAlert(), ms);
   hideAlert = () => { clearTimeout(timer); el.remove(); hideAlert = () => {}; };
   el.querySelector('button').onclick = () => hideAlert();

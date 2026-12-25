@@ -1,3 +1,4 @@
+import { prepareReader } from './ocr.js';
 import { get, post } from './api.js';
 import { settings, session, can, esc, toast, showAlert, confirmDialog, handleForm, openModal, enhanceDates, startPagers, staffNames } from './ui.js';
 import { openReservationForm } from './actions.js';
@@ -184,6 +185,7 @@ async function start() {
   if (can('finance') && ['', '#', '#/'].includes(location.hash)) history.replaceState(null, '', '#/dashboard');
   render();
   startAlerts();
+  if (can('checkinout') || can('reservations.edit') || can('guests')) setTimeout(() => prepareReader().catch(() => {}), 8000);
   drawBar();
   flush().catch(() => {}); // written without internet before a refresh
   const left = draftsFor(me.user?.id);

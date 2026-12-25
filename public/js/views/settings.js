@@ -102,7 +102,7 @@ async function roomsTab(el, ctx) {
             <td class="num">${r.capacity}</td><td class="num">${money(r.rate)}</td>
             <td class="muted">${r.map_row && r.map_col ? `sıra ${r.map_row} · sütun ${r.map_col}${r.map_span > 1 ? ` · en ${r.map_span}` : ''}` : 'avto'}</td>
             <td>${HK[r.housekeeping]}</td><td class="muted">${esc(r.notes)}</td>
-            <td class="actions"><button class="btn small ghost" data-edit="${r.id}">Düzəliş</button><button class="icon-btn" title="Sil" data-del="${r.id}">×</button></td>
+            <td class="actions"><button class="btn small ghost" data-edit="${r.id}">Düzəliş</button><button class="icon-btn" title="Sil" data-del="${r.id}">${icon('close')}</button></td>
           </tr>`).join('')}</tbody>
       </table></div>
     </section>`;
@@ -223,7 +223,7 @@ async function staffTab(el, ctx) {
             <td class="actions">
               <button class="btn small ghost" data-edit="${s.id}">Düzəliş</button>
               ${admin && s.has_login ? `<button class="btn small ghost" data-pass="${s.id}" data-icon="key">Şifrə</button>` : ''}
-              ${s.active && !s.self && (admin || !s.has_login) ? `<button class="icon-btn" title="Siyahıdan çıxar" data-del="${s.id}">×</button>` : ''}
+              ${s.active && !s.self && (admin || !s.has_login) ? `<button class="icon-btn" title="Siyahıdan çıxar" data-del="${s.id}">${icon('close')}</button>` : ''}
             </td>
           </tr>`).join('')}</tbody>
       </table></div>` : '<p class="hint">Hələ işçi yoxdur.</p>'}

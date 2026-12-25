@@ -11,7 +11,6 @@ import {
 import { resolveGuest, guestByFin, setFin, assertNotBlacklisted, registerGuestRoutes, autoRegular } from './guests.js';
 import { registerStaffRoutes } from './staff.js';
 import { readinessAlerts, readinessText, checkinTime } from './readiness.js';
-import { registerIdCardRoutes } from './idcard.js';
 import { registerFileRoutes, filesOfReservation, RawFile, MAX_FILE } from './files.js';
 import { registerPhoneRoutes, handlePhone } from './phone.js';
 import { registerBackupRoutes, Download } from './backup.js';
@@ -79,7 +78,7 @@ export async function handleApi(req, res, url) {
     if (!found) throw new HttpError(404, 'Tapılmadı');
     requirePerm(user, found.r.perm);
     // A file upload (a photo sent as base64) may be larger than an ordinary form.
-    const max = url.pathname.endsWith('/files') || url.pathname === '/api/id/read' ? Math.ceil(MAX_FILE * 1.4) + 4096 : 1e6;
+    const max = url.pathname.endsWith('/files') ? Math.ceil(MAX_FILE * 1.4) + 4096 : 1e6;
     const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req, max) : {};
     const query = Object.fromEntries(url.searchParams);
     // The same form sent twice (a lost connection, then "Yadda saxla" again) is written once.
@@ -959,7 +958,6 @@ registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden,
   bookedGuests: () => listReservations(`r.status = 'checked_in'`) });
 registerGuestRoutes({ route, forbidden, who });
 registerFileRoutes({ route, forbidden, who });
-registerIdCardRoutes({ route, forbidden });
 registerPhoneRoutes({ route, forbidden });
 registerStaffRoutes({ route, forbidden });
 registerBackupRoutes({ route, who });

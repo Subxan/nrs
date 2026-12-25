@@ -4,9 +4,8 @@ FROM node:24-alpine
 # The app has no dependencies and never runs npm/yarn, so drop them (and their bundled packages,
 # which carry known vulnerabilities) and take the latest Alpine security updates.
 # tzdata: SQLite's 'localtime' and Node read the hotel's time zone from it (the hotel is in Baku, UTC+4).
-# tesseract: reads the name and numbers from a photo of the guest's ID (src/idcard.js).
 RUN apk upgrade --no-cache \
- && apk add --no-cache tzdata tesseract-ocr tesseract-ocr-data-eng tesseract-ocr-data-aze \
+ && apk add --no-cache tzdata \
  && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
            /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 

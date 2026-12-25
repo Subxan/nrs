@@ -472,7 +472,7 @@ export async function openStayDetails(stayId) {
       <td>${METHOD_NAME[t.method] || esc(t.method)}</td>
       <td class="muted">${esc(t.created_by ? personName(t.created_by) : '')}</td>
       <td class="num strong">${money(t.amount)}</td>
-      <td class="actions">${can('shift') && !t.voided && s.status !== 'void' ? `<button type="button" class="icon-btn" title="Ləğv et" data-void="${t.id}">×</button>` : ''}</td>
+      <td class="actions">${can('shift') && !t.voided && s.status !== 'void' ? `<button type="button" class="icon-btn" title="Ləğv et" data-void="${t.id}">${icon('close')}</button>` : ''}</td>
     </tr>`;
   const table = (list, emptyText) => (list.length
     ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Vaxt</th><th>Nə</th><th>Üsul</th><th>Kim yazıb</th><th class="num">Məbləğ</th><th></th></tr></thead>

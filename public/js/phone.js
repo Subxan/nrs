@@ -63,7 +63,7 @@ export async function startPhone(box, onPhoto) {
 
   const show = (online) => {
     const text = !online ? 'Telefon hazırda cavab vermir. Şəkil çəkilmirsə, telefonda səhifəni açın.'
-      : got ? 'Şəkil gəldi. Arxa üzünü də çəkə bilərsiniz.' : 'Telefonda "Şəkil çək" düyməsinə basın.';
+      : got ? 'Şəkil gəldi. Digər üzünü və ya səhifəni də çəkə bilərsiniz.' : 'Telefonda "Şəkil çək" düyməsinə basın.';
     if (box.dataset.shown === text && !box.hidden) return;
     box.dataset.shown = text;
     box.hidden = false;

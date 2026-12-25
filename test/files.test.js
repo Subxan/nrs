@@ -85,3 +85,15 @@ test('deleting a document removes the file from disk too', async () => {
   assert.equal(fs.readdirSync(path.join(dir, 'uploads')).length, before - 1);
   assert.equal((await fetch(`${root}/api/files/${up.id}`)).status, 404);
 });
+
+test('several pages of a named kind of document; what it is, is kept', async () => {
+  const add = (extra) => call('POST', `/guests/${res.guest_id}/files`, { data: JPEG.toString('base64'), name: 'x.jpg', reservation_id: res.id, ...extra });
+  assert.equal((await add({ doc_type: 'military' })).data.doc_type, 'military');
+  assert.equal((await add({ doc_type: 'military', doc_note: 'only kept for "other"' })).data.doc_note, '');
+  const other = (await add({ doc_type: 'other', doc_note: 'nikah şəhadətnaməsi' })).data;
+  assert.deepEqual([other.doc_type, other.doc_note], ['other', 'nikah şəhadətnaməsi']);
+  assert.equal((await add({})).data.doc_type, ''); // a page opened before the update
+  assert.equal((await add({ doc_type: 'library card' })).status, 400);
+  const list = (await call('GET', `/reservations/${res.id}`)).data.files.map((f) => f.doc_type);
+  assert.deepEqual(list.slice(0, 4), ['', 'other', 'military', 'military']);
+});

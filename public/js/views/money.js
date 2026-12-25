@@ -128,7 +128,7 @@ export async function moneyPage(el, ctx) {
               <td>${METHODS[x.method] || '<span class="muted">—</span>'}</td>
               <td class="muted who">${whoText(x) || '—'}</td>
               <td class="num ${['refund', 'expense'].includes(x.type) ? 'neg' : ''}">${sign(x)}${money(x.amount)}</td>
-              <td class="actions">${x.voided || x.is_room_charge || !can(x.reservation_id ? 'folio' : 'finance') ? '' : `<button class="icon-btn" title="Ləğv et" data-void="${x.id}">×</button>`}</td>
+              <td class="actions">${x.voided || x.is_room_charge || !can(x.reservation_id ? 'folio' : 'finance') ? '' : `<button class="icon-btn" title="Ləğv et" data-void="${x.id}">${icon('close')}</button>`}</td>
             </tr>`).join('')}</tbody></table></div>` : empty('Bu dövrdə əməliyyat yoxdur')}
       </section>
     </div>`;

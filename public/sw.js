@@ -4,6 +4,7 @@
 //    the connection is down still opens the program. Online, the page always comes from the server.
 // No hotel data is kept here (/api/ is never touched); the last known state is kept by js/offline.js.
 const SHELL = 'shell-';
+const READER = 'reader'; // the document reader's files (js/ocr.js): kept across versions of the program
 const WAIT = 5000; // a weak connection: after this long the kept page opens instead
 
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(saveShell().catch(() => {})); });
@@ -37,6 +38,15 @@ async function openPage(e) {
   return res && res.status < 500 ? res : kept;
 }
 
+async function readerFile(e) {
+  const cache = await caches.open(READER);
+  const kept = await cache.match(e.request.url);
+  if (kept) return kept;
+  const res = await fetch(e.request);
+  if (res.status === 200) e.waitUntil(cache.put(e.request.url, res.clone()).catch(() => {}));
+  return res;
+}
+
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
@@ -45,6 +55,8 @@ self.addEventListener('fetch', (e) => {
     e.waitUntil(saveShell().catch(() => {}));
   } else if (url.pathname.startsWith('/v/')) {
     e.respondWith(caches.match(e.request).then((kept) => kept || fetch(e.request)));
+  } else if (url.pathname.startsWith('/ocr/')) {
+    e.respondWith(readerFile(e));
   }
 });
 

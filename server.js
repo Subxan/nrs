@@ -28,17 +28,19 @@ const TYPES = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.wasm': 'application/wasm',
 };
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
 // Sent with every response: no framing (clickjacking), no type guessing, scripts only from this site.
+// wasm-unsafe-eval: the document reader (public/js/ocr.js) is a WebAssembly program; it doesn't allow eval().
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'same-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-  'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; `
+  'Content-Security-Policy': `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; `
     + "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
 };
 
@@ -63,6 +65,7 @@ function sameOrigin(req) {
 // modules' relative imports follow by themselves. Those addresses may be kept forever.
 const VERSIONED = /^\/v\/[0-9a-f]{1,16}(\/.*)$/;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
+// The document reader (public/ocr/<its version>/) keeps its address across deploys: 5 MB, fetched once.
 
 async function assetVersion() {
   const hash = crypto.createHash('sha1');
@@ -108,7 +111,7 @@ async function serveStatic(res, pathname) {
     let data = await fs.readFile(file);
     if (rel.endsWith('.html')) data = await versionedIndex(data.toString('utf8'));
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
-      'Cache-Control': versioned ? IMMUTABLE : 'no-cache' });
+      'Cache-Control': versioned || rel.startsWith('/ocr/') ? IMMUTABLE : 'no-cache' });
     res.end(data);
   } catch {
     // Never let the hosting CDN keep a "not found": the file may exist after the next deploy.

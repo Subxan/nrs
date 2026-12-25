@@ -247,7 +247,7 @@ function sheetView(el, data, rooms, { live }) {
           <td class="num">${x.method !== 'cash' ? cell(x.amount) : ''}</td>
           <td class="num strong">${cell(x.amount)}</td>
           <td></td>
-          <td class="actions noprint">${waitBadge(x)}${cashier && !x.voided && !x.pending ? `<button class="icon-btn" title="Ləğv et" data-void-tx="${x.id}">×</button>` : ''}</td>
+          <td class="actions noprint">${waitBadge(x)}${cashier && !x.voided && !x.pending ? `<button class="icon-btn" title="Ləğv et" data-void-tx="${x.id}">${icon('close')}</button>` : ''}</td>
         </tr>`;
     }
     const overdue = x.status === 'in' && x.due_at <= now;
@@ -274,7 +274,7 @@ function sheetView(el, data, rooms, { live }) {
           ${x.due > 0 ? `<button class="btn small" data-act="pay" data-id="${x.id}">Ödə</button>` : ''}
           ${cashier ? `<button class="btn small ghost" data-act="res" data-id="${x.id}" title="Restoran">+Res</button>` : ''}
           ${x.pending ? '' : `<button class="icon-btn" title="Düzəliş" data-act="edit" data-id="${x.id}">✎</button>
-          <button class="icon-btn" title="Ləğv et" data-act="void" data-id="${x.id}">×</button>`}` : ''}</td>
+          <button class="icon-btn" title="Ləğv et" data-act="void" data-id="${x.id}">${icon('close')}</button>`}` : ''}</td>
       </tr>`;
   };
 
@@ -290,7 +290,7 @@ function sheetView(el, data, rooms, { live }) {
         <div class="grow"><div class="name">${esc(t.description || t.category)}</div>
           <div class="meta">${[t.category !== label ? esc(t.category) : '', SHIFT_METHODS[t.method] || '', whoText(t)].filter(Boolean).join(' · ')}</div></div>
         <strong class="num">${money(t.amount)}</strong>
-        ${waitBadge(t)}${cashier && !t.voided && !t.pending ? `<button class="icon-btn noprint" title="Ləğv et" data-void-tx="${t.id}">×</button>` : ''}
+        ${waitBadge(t)}${cashier && !t.voided && !t.pending ? `<button class="icon-btn noprint" title="Ləğv et" data-void-tx="${t.id}">${icon('close')}</button>` : ''}
       </li>`).join('')}</ul>`;
 
   el.innerHTML = `

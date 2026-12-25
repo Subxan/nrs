@@ -1,22 +1,22 @@
-// After a photo of the guest's document is added to a form: the server reads it (src/idcard.js) and the empty
+// After a photo of the guest's document is added to a form: the browser reads it (idImage.js) and the empty
 // fields are filled in. What reception typed is never replaced without asking; nothing is saved by itself.
 import { readDocument } from './idImage.js';
 import { esc, fmtDate, today } from './ui.js';
 import { icon } from './icons.js';
+import { isRead } from './docTypes.js';
 
 const FIELDS = [['guest_name', 'name', 'Ad Soyad'], ['id_document', 'number', 'Vəsiqə №'], ['fin', 'fin', 'FİN']];
-let missing = false; // this server has no reader: don't send photos for nothing
 
 /** The document number and FİN in the check-in form: shown once a document has been read or on request. */
 export const idFields = () => `
   <div class="grid-2" data-id-fields hidden>
-    <label class="field"><span>Vəsiqə / pasport №</span><input name="id_document" autocomplete="off"></label>
+    <label class="field"><span>Sənədin №-si</span><input name="id_document" autocomplete="off"></label>
     <label class="field"><span>FİN</span><input name="fin" maxlength="7" autocomplete="off"></label>
   </div>`;
 
 export function wireIdRead(root, box) {
   const form = root.querySelector('form');
-  if (!form?.guest_name) return { read: () => {} };
+  if (!form?.guest_name) return { read: () => {}, kind: () => {} };
   const got = {};
   const put = (el, value) => {
     el.value = value;
@@ -46,24 +46,28 @@ export function wireIdRead(root, box) {
 
   let queue = Promise.resolve();
   async function readOne(f) {
-    if (missing || f.pdf || !box.isConnected) return;
+    if (f.pdf || f.read || f.removed || !isRead(f.doc_type) || !box.isConnected) return;
+    f.read = true;
     const had = Object.keys(got).length > 0;
     if (!had) say('Vəsiqə oxunur…');
-    let r;
-    try { r = await readDocument(f.data); } catch { r = { available: true, found: null }; }
-    missing = !r.available;
-    if (missing) { box.hidden = true; return; }
-    const n = r.found;
+    let n;
+    try { n = await readDocument(f.data); } catch (e) {
+      console.warn('document reader', e);
+      f.read = false;
+      if (!had) say(`Şəkil əlavə olundu, amma oxunmadı${navigator.onLine ? '' : ' (internet yoxdur)'}. Ad, soyad və nömrəni əl ilə yazın.`);
+      return;
+    }
+    // Removed or marked as another kind of document meanwhile: its details aren't wanted.
+    if (f.removed || !isRead(f.doc_type)) { f.read = false; if (!had) box.hidden = true; return; }
     if (!n) {
-      if (!had) say('Şəkildən məlumat oxunmadı, əl ilə yazın. Oxunması üçün vəsiqənin arxa üzünü yaxından, düz və işıqlı çəkin.');
+      if (!had) say('Şəkildən məlumat oxunmadı, əl ilə yazın. Oxunması üçün vəsiqəni yaxından, düz və işıqlı çəkin (yeni vəsiqənin ön üzünü, köhnənin arxa üzünü).');
       return;
     }
     // Front and back may come as two photos: own letters win for the name, checked digits for the numbers.
     if (n.name && (!got.name || n.name_from === 'front')) { got.name = n.name; got.name_ok = n.name_ok; }
     for (const k of ['number', 'fin']) if (n[k] && (!got[k] || (n[`${k}_ok`] && !got[`${k}_ok`]))) { got[k] = n[k]; got[`${k}_ok`] = n[`${k}_ok`]; }
     for (const k of ['birth', 'expiry']) if (n[k]) got[k] = n[k];
-    const extra = form.querySelector('[data-id-fields]');
-    if (extra) extra.hidden = false;
+    showFields();
     for (const [field, key] of FIELDS) {
       const el = form[field];
       if (el && !el.disabled && got[key] && (!el.value.trim() || el.value === el.dataset.read)) put(el, got[key]);
@@ -73,5 +77,15 @@ export function wireIdRead(root, box) {
     known?.dispatchEvent(new Event('blur'));
     show();
   }
-  return { read(f) { queue = queue.then(() => readOne(f)).catch(() => {}); } };
+  const showFields = () => { const extra = form.querySelector('[data-id-fields]'); if (extra) extra.hidden = false; };
+  return {
+    /** A kind that isn't read was chosen: the details are typed in. */
+    kind(type) {
+      if (Object.keys(got).length) return;
+      if (isRead(type)) { box.hidden = true; return; }
+      showFields();
+      say('Bu sənəd avtomatik oxunmur: şəkli saxlanır, ad, soyad və nömrəni əl ilə yazın.');
+    },
+    read(f) { queue = queue.then(() => readOne(f)).catch(() => {}); },
+  };
 }

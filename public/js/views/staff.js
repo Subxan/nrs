@@ -1,5 +1,6 @@
 // The groups that decide what each login may do. Administrators only; the «Qruplar və icazələr» tab of Ayarlar.
 // People and their logins are on the «İşçilər» tab (settings.js).
+import { icon } from '../icons.js';
 import { get, put, post, del } from '../api.js';
 import { esc, openModal, confirmDialog, handleForm, toast, PERMISSIONS } from '../ui.js';
 import { changed } from '../actions.js';
@@ -27,7 +28,7 @@ export async function staffSection(el, ctx) {
             </div>
             <div class="actions">
               <button class="btn small ghost" data-edit-group="${g.id}">${g.is_admin ? 'Adını dəyiş' : 'Düzəliş'}</button>
-              ${g.is_admin ? '' : `<button class="icon-btn" title="Sil" data-del-group="${g.id}">×</button>`}
+              ${g.is_admin ? '' : `<button class="icon-btn" title="Sil" data-del-group="${g.id}">${icon('close')}</button>`}
             </div>
           </li>`).join('')}</ul>
         <p class="hint">Hər kəs otaq xəritəsini görür (qonaq adları yalnız «Rezervasiyalara baxmaq» icazəsi ilə). Dəyişikliklər dərhal qüvvəyə minir.</p>

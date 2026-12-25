@@ -1,6 +1,7 @@
-// Gets a photo of a document ready for reading (src/idcard.js): works out how it is turned from the direction
-// of its lines of text, straightens it, and reads it again another way when the first try isn't sure.
-import { api } from './api.js';
+// Reads the photo of a document (idParse.js finds the details in the text): works out how the photo is turned from
+// the direction of its lines of text, straightens it, and reads it again when the first try lacks something.
+import { readText } from './ocr.js';
+import { parseMrz, parseFront, combine } from './idParse.js';
 
 const load = (src) => new Promise((resolve, reject) => {
   const i = new Image();
@@ -69,39 +70,50 @@ export function agree(reads) {
     out[k] = most((sure.length ? sure : reads).map((r) => r[k]));
     out[`${k}_ok`] = sure.length > 0;
   }
-  const front = reads.filter((r) => r.name && r.name_from === 'front');
-  const mrz = reads.filter((r) => r.name && r.name_from === 'mrz');
-  const names = (front.length ? front : mrz.length ? mrz : reads).map((r) => r.name).filter(Boolean);
+  const from = (k) => reads.filter((r) => r.name && r.name_from === k).map((r) => r.name);
+  const front = from('front');
+  const names = front.length ? front : from('mrz').length ? from('mrz') : from('part');
   out.name = most(names);
   out.name_from = front.length ? 'front' : 'mrz';
-  out.name_ok = names.length > 1 && new Set(names).size === 1; // a name has no check digit
+  // A name has no check digit, and the code lines are easily misread the same way twice.
+  out.name_ok = front.length > 1 && new Set(front).size === 1;
   return out;
 }
 
-/** { available, found }: found is null when nothing could be read. */
+async function readPage(canvas) {
+  // Each language on its own, side by side: read together they mix up Ə / O, Ş / S and the FİN's letters and digits.
+  const [eng, aze] = await Promise.all([readText(canvas, 'eng'), readText(canvas, 'aze')]);
+  const codes = parseFront(eng);
+  // Lines with "<" (the back, a passport) need a reading of their own, and the name with its letters isn't there.
+  if (/<<|[A-Z0-9]{2}<[A-Z<]/.test(eng)) {
+    const mrz = parseMrz(await readText(canvas, 'eng', true));
+    return combine(mrz, mrz?.number_ok && mrz.kind === 'card' ? { name: '', number: '', fin: '' } : codes);
+  }
+  const names = parseFront(aze);
+  const front = { name: names.name || codes.name, full: names.name ? names.full : codes.full, number: codes.number || names.number, fin: codes.fin || names.fin };
+  if (front.name || front.number) return combine(null, front);
+  return combine(parseMrz(await readText(canvas, 'eng', true)), front);
+}
+
+/** What was read, or null when nothing could be. Throws when the reader itself can't start. */
 export async function readDocument(data) {
   const img = await load(data);
   const level = levelAngle(img);
   const reads = [];
-  let available = true;
   const attempt = async (deg, size) => {
-    const jpeg = turned(img, deg, size).toDataURL('image/jpeg', 0.9);
-    const r = await api('/id/read', { method: 'POST', body: { data: jpeg }, timeout: 60000 });
-    available = r.available;
-    if (r.found) reads.push(r.found);
-    return r.found;
+    const r = await readPage(turned(img, deg, size));
+    if (r) reads.push(r);
+    return r;
   };
-  const sure = () => reads.some((r) => r.number_ok && r.name && r.name_from !== 'part' && (r.fin_ok || (r.country && r.country !== 'AZE')));
   const useful = (r) => r && (r.number || r.fin || r.name);
+  const complete = (r) => r && r.name && r.name_from !== 'part' && r.number && (r.name_from !== 'mrz' || r.number_ok) && (r.fin || (r.country && r.country !== 'AZE'));
   let way = level;
-  let first = null;
-  for (const add of [0, 180, 90, 270]) {
-    way = level + add;
-    first = await attempt(way, 1200);
-    if (!available) return { available, found: null };
+  let first = await attempt(way, 1500);
+  for (const [add, size] of [[180, 1500], [0, 1200], [90, 1500], [270, 1500]]) {
     if (useful(first)) break;
+    way = level + add;
+    first = await attempt(way, size);
   }
-  if (!sure()) await attempt(useful(first) ? way : level, 1700);
-  if (!sure() && reads.length) await attempt(way, 950); // a third opinion
-  return { available, found: agree(reads) };
+  if (useful(first) && !complete(first)) await attempt(way, 1200);
+  return agree(reads);
 }

@@ -1,3 +1,4 @@
+import { icon } from '../icons.js';
 import { get } from '../api.js';
 import {
   esc, money, fmtDate, fmtStamp, nightsText, statusBadge, empty, settings, today, TX_LABEL, METHODS, can, whoText, personName,
@@ -38,7 +39,7 @@ export async function reservationDetail(el, ctx) {
       <td><span class="tx tx-${x.type}">${TX_LABEL[x.type]}</span>${x.method ? ` <span class="muted">${METHODS[x.method] || x.method}</span>` : ''}</td>
       <td class="muted who noprint">${whoText(x)}</td>
       <td class="num">${sign(x)}${money(x.amount)}</td>
-      <td class="actions noprint">${folio && !x.voided && !x.is_room_charge ? `<button class="icon-btn" title="Ləğv et" data-void="${x.id}">×</button>` : ''}</td>
+      <td class="actions noprint">${folio && !x.voided && !x.is_room_charge ? `<button class="icon-btn" title="Ləğv et" data-void="${x.id}">${icon('close')}</button>` : ''}</td>
     </tr>`;
 
   el.innerHTML = `
