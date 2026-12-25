@@ -278,8 +278,8 @@ export function registerGuestRoutes({ route, forbidden, who }) {
     g.stays = db.prepare(`SELECT s.id, s.started_at, s.ended_at, s.due_at, s.status, s.price, s.persons, s.created_by, s.ended_by, s.shift_id,
         r.number AS room_number,
         (SELECT COALESCE(SUM(amount), 0) FROM transactions t WHERE t.stay_id = s.id AND t.voided = 0 AND t.type = 'income') AS paid,
-        (SELECT COUNT(*) FROM transactions t WHERE t.stay_id = s.id AND t.voided = 0 AND t.category = 'Restoran') AS orders,
-        (SELECT COALESCE(SUM(amount), 0) FROM transactions t WHERE t.stay_id = s.id AND t.voided = 0 AND t.category = 'Restoran') AS orders_sum
+        (SELECT COUNT(*) FROM transactions t WHERE t.stay_id = s.id AND t.voided = 0 AND t.category = 'Restoran' AND t.settles = 0) AS orders,
+        (SELECT COALESCE(SUM(amount), 0) FROM transactions t WHERE t.stay_id = s.id AND t.voided = 0 AND t.category = 'Restoran' AND t.settles = 0) AS orders_sum
       FROM stays s JOIN rooms r ON r.id = s.room_id WHERE s.guest_id = ? ORDER BY s.started_at DESC`).all(g.id);
     g.reservations = db.prepare(`SELECT r.id, r.check_in, r.check_out, r.status, r.rate, r.created_by, r.checked_in_by, r.checked_out_by,
         rm.number AS room_number,

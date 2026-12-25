@@ -1,9 +1,11 @@
 // Növbə hesabatı: every shift in a period with its totals, for the owner / administrator ("Maliyyə" permission).
 import { get } from '../api.js';
-import { esc, money, isDate, fmtDate, fmtStamp, empty, today, exportMenu, personName } from '../ui.js';
+import { esc, money, isDate, fmtDate, fmtStamp, empty, today, exportMenu, personName, settings } from '../ui.js';
 import { presets, periodSelect } from './money.js';
 import { dutyHtml } from './shift.js';
 import { icon } from '../icons.js';
+import { saveXlsx } from '../xlsx.js';
+import { reportSheet } from '../exports.js';
 
 export async function shiftReportPage(el, ctx) {
   const P = presets(today());
@@ -37,7 +39,7 @@ export async function shiftReportPage(el, ctx) {
     <div class="page">
       <header class="page-head">
         <div><h1>Növbə hesabatı</h1><p class="sub">${fmtDate(from)}${from !== to ? ` – ${fmtDate(to)}` : ''} · ${person ? `<strong>${esc(personName(person))}</strong> — növbələri` : 'bütün növbələr'}</p></div>
-        <div class="btn-row noprint">${exportMenu({ csv: rows.length > 0 })}</div>
+        <div class="btn-row noprint">${exportMenu({ excel: rows.length > 0 })}</div>
       </header>
       <div class="toolbar noprint">
         ${periodSelect(P, active)}
@@ -121,27 +123,8 @@ export async function shiftReportPage(el, ctx) {
   el.querySelector('[data-to]').addEventListener('change', (e) => isDate(e.target.value) && reload({ from, to: e.target.value, person }));
   el.querySelectorAll('tr[data-href]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.href; }));
   el.querySelector('[data-print]').addEventListener('click', () => window.print());
-  el.querySelector('[data-csv]').addEventListener('click', () => downloadCsv(data, from, to));
+  el.querySelector('[data-excel]').addEventListener('click', () => downloadExcel(data, from, to));
 }
 
-function downloadCsv(data, from, to) {
-  const { rows, totals: t } = data;
-  const n = (c) => (c == null ? '' : (c / 100).toFixed(2).replace('.', ','));
-  const safe = (v) => {
-    let s = String(v ?? '');
-    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-    return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const lines = [
-    ['#', 'Açıldı', 'Bağlandı', 'Açan', 'Bağlayan', 'Giriş', 'Otaq', 'Restoran', 'Gəlir', 'Xərc', 'Ə/H', 'Xalis', 'Nağd', 'POS', 'Olmalı', 'Sayılan', 'Fərq', 'Qeyd'],
-    ...rows.map((r) => [r.id, r.opened_at, r.closed_at || 'açıq', r.opened_by, r.closed_by, r.stays, n(r.room), n(r.restaurant), n(r.income),
-      n(r.expenses), n(r.wages), n(r.net), n(r.cash_in), n(r.card_in), n(r.expected_cash), n(r.counted_cash), n(r.difference), r.notes]),
-    ['Cəmi', '', '', '', '', t.stays, n(t.room), n(t.restaurant), n(t.income), n(t.expenses), n(t.wages), n(t.net), n(t.cash_in), n(t.card_in), '', '', n(t.difference), ''],
-  ];
-  const csv = '\ufeff' + lines.map((l) => l.map(safe).join(';')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = `novbe-hesabati-${from}-${to}${data.person ? `-${data.person}` : ''}.csv`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
+const downloadExcel = (data, from, to) => saveXlsx(reportSheet(data, { hotel: settings.hotel_name, currency: settings.currency, from, to, who: personName }),
+  `novbe-hesabati-${from}-${to}${data.person ? `-${data.person}` : ''}.xlsx`);

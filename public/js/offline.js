@@ -61,7 +61,7 @@ function describe(i) {
   if (i.path.endsWith('/pay')) return ['Ödəniş', about.slice(3), money(paid)];
   if (i.path.endsWith('/extend')) return ['Uzatma', `${i.body.hours} saat${about}`, paid ? `ödəniş ${money(paid)}` : `qiymət ${money(i.body.price)}`];
   if (i.path.endsWith('/checkout')) return ['Çıxış', about.slice(3), paid ? `ödəniş ${money(paid)}` : ''];
-  if (i.path.endsWith('/restaurant')) return ['Restoran', `${i.body.description || ''}${about}`.replace(/^ · /, ''), money(i.body.amount)];
+  if (i.path.endsWith('/restaurant')) return ['Restoran', `${i.body.description || ''}${about}`.replace(/^ · /, ''), `${i.body.on_account ? 'borc ' : ''}${money(i.body.amount)}`];
   if (i.path.endsWith('/wage')) return ['Əmək haqqı', i.label || i.body.name || '', money(i.body.amount)];
   return ['Xərc', i.body.description || i.body.category || '', money(i.body.amount)];
 }

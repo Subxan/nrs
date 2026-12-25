@@ -60,6 +60,9 @@ if (!txCols.includes('shift_id')) {
            CREATE INDEX IF NOT EXISTS idx_tx_shift ON transactions(shift_id);
            CREATE INDEX IF NOT EXISTS idx_tx_stay ON transactions(stay_id);`);
 }
+// A restaurant order may be paid at check-out: it is written on the stay as a 'charge' (no money yet), and the money
+// that settles it later is an 'income' with settles = 1, in the shift that took it.
+if (!txCols.includes('settles')) db.exec('ALTER TABLE transactions ADD COLUMN settles INTEGER NOT NULL DEFAULT 0');
 initGuests();
 
 // Who changed what on a 12-hour stay (price, name, time…), like reservation_changes.
@@ -166,11 +169,19 @@ export function roomOccupant(roomId, excludeStayId = 0) {
   return db.prepare(`SELECT guest_name FROM reservations WHERE room_id = ? AND status = 'checked_in'`).get(roomId)?.guest_name || null;
 }
 
+/** What stay s owes for restaurant orders left to be paid at check-out, and for everything (room and restaurant). */
+const RES_DUE = `COALESCE((SELECT SUM(CASE WHEN t.type = 'charge' THEN t.amount WHEN t.settles = 1 THEN -t.amount ELSE 0 END)
+  FROM transactions t WHERE t.stay_id = s.id AND t.voided = 0 AND t.category = 'Restoran'), 0)`;
+const DUE = `(s.price - COALESCE((SELECT SUM(amount) FROM transactions t WHERE t.stay_id = s.id AND t.voided = 0
+  AND t.type = 'income' AND t.category = 'Otaq'), 0) + ${RES_DUE})`;
+const owed = (stayId) => {
+  const { due, res_due, status } = db.prepare(`SELECT ${DUE} AS due, ${RES_DUE} AS res_due, s.status FROM stays s WHERE s.id = ?`).get(stayId);
+  return status === 'void' ? { due: 0, res_due: 0 } : { due, res_due };
+};
+
 /** Open 12-hour stays, newest first (for the map, the front desk and conflict checks). */
 export const activeStays = () =>
-  db.prepare(`SELECT s.*, r.number AS room_number, r.rate AS room_rate,
-                s.price - COALESCE((SELECT SUM(amount) FROM transactions t WHERE t.stay_id = s.id AND t.voided = 0
-                                    AND t.type = 'income' AND t.category = 'Otaq'), 0) AS due
+  db.prepare(`SELECT s.*, r.number AS room_number, r.rate AS room_rate, ${DUE} AS due, ${RES_DUE} AS res_due
               FROM stays s JOIN rooms r ON r.id = s.room_id
               WHERE s.status = 'in' ORDER BY s.started_at`).all();
 
@@ -259,27 +270,25 @@ function sheet(shiftId) {
     WHERE s.shift_id = ? OR s.id IN (SELECT stay_id FROM transactions WHERE shift_id = ? AND stay_id IS NOT NULL)
     ORDER BY s.started_at, s.id`).all(shiftId, shiftId).map((s) => {
     const mine = live.filter((t) => t.stay_id === s.id);
-    const by = (cat, m) => sum(mine.filter((t) => t.category === cat && t.method === m));
-    const paidAll = db.prepare(`SELECT COALESCE(SUM(amount), 0) AS a FROM transactions
-                                WHERE stay_id = ? AND voided = 0 AND type = 'income' AND category = ?`).get(s.id, ROOM).a;
+    const by = (cat, m) => sum(mine.filter((t) => t.type === 'income' && t.category === cat && t.method === m));
     return {
       ...s,
       room_cash: by(ROOM, 'cash'), room_pos: by(ROOM, 'card'), room_transfer: by(ROOM, 'transfer'),
       res_cash: by(RESTAURANT, 'cash'), res_pos: by(RESTAURANT, 'card'), res_transfer: by(RESTAURANT, 'transfer'),
-      total: sum(mine),
+      total: sum(mine.filter((t) => t.type === 'income')),
       // What the guest ordered (each restaurant entry on their row), so the sheet shows more than a sum.
-      orders: mine.filter((t) => t.category === RESTAURANT).map((t) => ({
+      orders: mine.filter((t) => t.category === RESTAURANT && !t.settles).map((t) => ({
         id: t.id, description: plainOrder(t) ? '' : t.description,
-        amount: t.amount, method: t.method, created_at: t.created_at, created_by: t.created_by,
+        amount: t.amount, method: t.method, created_at: t.created_at, created_by: t.created_by, on_account: t.type === 'charge',
       })),
-      due: s.status === 'void' ? 0 : s.price - paidAll,
+      ...owed(s.id),
       earlier_shift: s.shift_id !== shiftId,
     };
   });
 
   const restaurant = txs.filter((t) => t.type === 'income' && t.category === RESTAURANT && !t.stay_id);
   const otherIncome = txs.filter((t) => t.type === 'income' && !t.stay_id && t.category !== RESTAURANT);
-  const reservationMoney = txs.filter((t) => t.type === 'payment' || t.type === 'refund' || t.type === 'charge');
+  const reservationMoney = txs.filter((t) => t.type === 'payment' || t.type === 'refund' || (t.type === 'charge' && !t.stay_id));
   const expenses = txs.filter((t) => t.type === 'expense' && t.category !== WAGE);
   const wages = txs.filter((t) => t.type === 'expense' && t.category === WAGE);
 
@@ -581,14 +590,21 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     return sheet(shift.id).stays.find((s) => s.id === id);
   }));
 
-  function payStay(stayId, { cash = 0, pos = 0, transfer = 0, category = ROOM }, user) {
+  /** Money from the guest: the room's debt first, then the restaurant orders left for check-out (public/js/outbox.js does the same). */
+  function payStay(stayId, { cash = 0, pos = 0, transfer = 0 }, user) {
     const s = stayById(stayId);
-    const room = roomById(s.room_id);
+    const description = `${s.guest_name} · otaq ${roomById(s.room_id).number}`;
+    const { due, res_due } = owed(s.id);
+    let roomLeft = Math.max(0, due - res_due);
+    let resLeft = Math.max(0, res_due);
     for (const [method, amount] of [['cash', cash], ['card', pos], ['transfer', transfer]]) {
-      if (amount > 0) {
-        insertTx({ type: 'income', category, description: `${s.guest_name} · otaq ${room.number}`,
-          amount, method, by: who(user), stay_id: s.id });
-      }
+      const res = Math.min(resLeft, Math.max(0, amount - roomLeft));
+      const room = amount - res; // more than is owed stays with the room, as before
+      roomLeft = Math.max(0, roomLeft - room);
+      resLeft -= res;
+      const entry = { type: 'income', description, method, by: who(user), stay_id: s.id };
+      if (room > 0) insertTx({ ...entry, category: ROOM, amount: room });
+      if (res > 0) insertTx({ ...entry, category: RESTAURANT, amount: res, settles: 1 });
     }
   }
 
@@ -606,10 +622,10 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
   route('GET', '/api/stays/:id', 'any', ({ params, user }) => {
     if (!canSee(user) && !can(user, 'guests')) throw forbidden();
     const s = stayById(int(params.id, 'id'));
-    const transactions = db.prepare(`SELECT id, type, category, description, amount, method, created_at, created_by, voided, voided_at, voided_by, shift_id
+    const transactions = db.prepare(`SELECT id, type, category, description, amount, method, created_at, created_by, voided, voided_at, voided_by, shift_id, settles
       FROM transactions WHERE stay_id = ? ORDER BY id`).all(s.id);
     const live = transactions.filter((t) => !t.voided);
-    const sumOf = (cat) => live.filter((t) => t.category === cat).reduce((a, t) => a + t.amount, 0);
+    const sum = (test) => live.filter(test).reduce((a, t) => a + t.amount, 0);
     const changes = db.prepare('SELECT at, by, field, old_value, new_value FROM stay_changes WHERE stay_id = ? ORDER BY id').all(s.id);
     const room = roomById(s.room_id);
     // Who the guest is and their documents: for reception, not for someone who only sees the money.
@@ -618,7 +634,9 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
       blacklisted: g.blacklisted, blacklist_reason: g.blacklist_reason, notes: g.notes, files: filesOfGuest(g.id) };
     return { ...s, room_number: room.number, room_rate: room.rate, guest, changes,
       transactions: transactions.map((t) => ({ ...t, plain: t.category === RESTAURANT && plainOrder(t) })),
-      room_paid: sumOf(ROOM), restaurant: sumOf(RESTAURANT), due: s.status === 'void' ? 0 : s.price - sumOf(ROOM) };
+      room_paid: sum((t) => t.category === ROOM), ...owed(s.id),
+      restaurant: sum((t) => t.category === RESTAURANT && !t.settles), // ordered
+      restaurant_paid: sum((t) => t.category === RESTAURANT && t.type === 'income') };
   });
 
   route('PUT', '/api/stays/:id', 'checkinout', ({ params, body, user }) => tx(() => {
@@ -737,13 +755,16 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const amount = positive(body.amount, 'Məbləğ');
     let stay_id = null;
     let description = str(body.description, 200);
+    const later = !!body.on_account; // paid at check-out: on the guest's bill, no money in the drawer yet
+    if (later && !body.stay_id) throw new HttpError(400, 'Çıxışda ödəmək üçün qonağı seçin.');
     if (body.stay_id) {
       const s = stayById(int(body.stay_id, 'Qalma', { min: 1 }));
       if (s.status === 'void') throw new HttpError(400, 'Bu qalma ləğv edilib.');
+      if (later && s.status !== 'in') throw new HttpError(400, 'Qonaq artıq çıxış edib — sifariş indi ödənilməlidir.');
       stay_id = s.id;
       description ||= `${s.guest_name} · otaq ${roomById(s.room_id).number}`;
     }
-    const id = insertTx({ type: 'income', category: RESTAURANT, description, amount, method: methodOf(body.method), by: who(user), stay_id });
+    const id = insertTx({ type: later ? 'charge' : 'income', category: RESTAURANT, description, amount, method: later ? '' : methodOf(body.method), by: who(user), stay_id });
     return db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
   }));
 

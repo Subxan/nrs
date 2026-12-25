@@ -470,12 +470,12 @@ function folioBalance(id) {
 
 // Every entry made while a shift is open belongs to that shift (its cash and its sheet).
 function insertTx({ reservation_id = null, type, category = '', description = '', amount, method = '', date: d, by = '',
-  stay_id = null, staff_id = null }) {
+  stay_id = null, staff_id = null, settles = 0 }) {
   return db.prepare(`INSERT INTO transactions(reservation_id, type, category, description, amount, method, date, created_by,
-                       shift_id, stay_id, staff_id, created_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                       shift_id, stay_id, staff_id, created_at, settles)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(reservation_id, type, category, description, amount, method, d || today(), by,
-      currentShiftId(), stay_id, staff_id, writtenAt()).lastInsertRowid;
+      currentShiftId(), stay_id, staff_id, writtenAt(), settles).lastInsertRowid;
 }
 
 route('GET', '/api/reservations', 'reservations.view', ({ query }) => {
@@ -697,7 +697,7 @@ const anonymous = (r) => r && {
 const stayAsOccupant = (s, now) => s && {
   kind: 'stay', id: s.id, guest_name: s.guest_name, phone: s.phone, adults: s.persons, children: 0,
   status: 'checked_in', check_in: s.started_at.slice(0, 10), check_out: s.due_at.slice(0, 10),
-  started_at: s.started_at, due_at: s.due_at, overdue: s.due_at <= now, checked_in_at: s.started_at, due: s.due,
+  started_at: s.started_at, due_at: s.due_at, overdue: s.due_at <= now, checked_in_at: s.started_at, due: s.due, res_due: s.res_due,
 };
 
 route('GET', '/api/map', 'any', ({ query, user }) => {
@@ -809,9 +809,10 @@ route('GET', '/api/transactions', 'finance', ({ query }) => {
 // Guest bills need 'folio'; the hotel's own income and expenses need 'finance'.
 const txPermission = (type) => (GUEST_TX.includes(type) ? 'folio' : 'finance');
 // Voiding: entries on the open shift's sheet can be corrected by reception; once the shift is closed its money
-// is settled, so payments and refunds too need 'finance'. A charge moves no money: 'folio' is enough.
+// is settled, so payments and refunds too need 'finance'. A reservation's charge moves no money: 'folio' is enough.
+// An unpaid restaurant order on a 12-hour stay is corrected like any other line of the sheet.
 function voidPermission(t) {
-  if (t.type === 'charge') return 'folio';
+  if (t.type === 'charge' && !t.stay_id) return 'folio';
   if (!t.shift_id || t.shift_id !== currentShiftId()) return 'finance';
   if (GUEST_TX.includes(t.type)) return 'folio';
   return t.stay_id && t.category === 'Otaq' ? 'checkinout' : 'shift';
@@ -852,9 +853,14 @@ route('POST', '/api/transactions/:id/void', 'any', ({ params, user }) => {
     throw new HttpError(403, 'Bu yazı açıq növbəyə aid deyil. Onu yalnız maliyyə icazəsi olan (menecer, administrator) ləğv edə bilər.', 'closed_shift');
   }
   requirePerm(user, perm);
-  if (t.type !== 'charge') assertOnDuty(user); // only the person on duty corrects their own drawer
+  if (t.type !== 'charge' || t.stay_id) assertOnDuty(user); // only the person on duty corrects their own drawer
   if (t.is_room_charge) throw new HttpError(400, 'Otaq haqqı rezervasiyaya bağlıdır — əvəzində qiyməti və ya tarixləri dəyişin.');
   if (t.voided) throw new HttpError(400, 'Bu əməliyyat artıq ləğv edilib.');
+  if (t.type === 'charge' && t.stay_id) {
+    const { left } = db.prepare(`SELECT COALESCE(SUM(CASE WHEN type = 'charge' THEN amount WHEN settles = 1 THEN -amount ELSE 0 END), 0) AS left
+      FROM transactions WHERE stay_id = ? AND voided = 0 AND category = ?`).get(t.stay_id, t.category);
+    if (left < t.amount) throw new HttpError(400, 'Bu sifarişin pulu alınıb. Əvvəlcə ödənişini ləğv edin.');
+  }
   db.prepare('UPDATE transactions SET voided = 1, voided_by = ?, voided_at = ? WHERE id = ?').run(who(user), nowStamp(), id);
 });
 
@@ -863,10 +869,11 @@ route('GET', '/api/reports/summary', 'finance', ({ query }) => {
   const to = date(query.to, 'Son tarix');
   if (to < from) throw new HttpError(400, 'Son tarix başlanğıc tarixdən əvvəl ola bilməz');
 
+  // A restaurant order left on a 12-hour stay's bill is revenue when it is paid (its income), not twice.
   // Room charges of reservations are counted night by night below, not on the day they were posted.
   const rows = db.prepare(`
     SELECT type, category, method, SUM(amount) AS total, COUNT(*) AS count
-    FROM transactions WHERE voided = 0 AND is_room_charge = 0 AND date BETWEEN ? AND ?
+    FROM transactions WHERE voided = 0 AND is_room_charge = 0 AND NOT (type = 'charge' AND stay_id IS NOT NULL) AND date BETWEEN ? AND ?
     GROUP BY type, category, method`).all(from, to);
 
   const revenue = { total: 0, byCategory: {} };

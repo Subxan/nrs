@@ -2,8 +2,10 @@
 // list; they only search for a guest while filling in a stay or reservation.
 import { phoneInput } from '../phoneField.js';
 import { get, put } from '../api.js';
-import { esc, money, fmtDate, fmtStamp, empty, openModal, handleForm, toast, statusBadge, settings, confirmDialog } from '../ui.js';
+import { esc, money, fmtDate, fmtStamp, empty, openModal, handleForm, toast, statusBadge, settings, confirmDialog, today } from '../ui.js';
 import { icon } from '../icons.js';
+import { saveXlsx } from '../xlsx.js';
+import { guestsSheet } from '../exports.js';
 import { filesCard, wireFilesCard } from '../idFiles.js';
 import { openStayDetails } from '../stays.js';
 
@@ -24,7 +26,7 @@ export async function guestsPage(el, ctx) {
     <div class="page">
       <header class="page-head">
         <div><h1>Qonaqlar</h1><p class="sub">Bütün qonaq bazası · yalnız rəhbərlik görür</p></div>
-        <div class="btn-row"><button class="btn ghost" data-csv data-icon="download">Excel</button></div>
+        <div class="btn-row"><button class="btn ghost" data-excel data-icon="download">Excel</button></div>
       </header>
       <div class="toolbar">
         <input type="search" class="search" placeholder="Ad, telefon və ya sənəd № ilə axtar" value="${esc(q)}" data-q>
@@ -44,7 +46,7 @@ export async function guestsPage(el, ctx) {
     clearTimeout(timer);
     timer = setTimeout(() => { ctx.setQuery({ q: e.target.value.trim() }); load(); }, 250);
   });
-  el.querySelector('[data-csv]').addEventListener('click', () => downloadCsv(rows));
+  el.querySelector('[data-excel]').addEventListener('click', () => downloadExcel(rows));
 
   async function load() {
     const box = el.querySelector('[data-results]');
@@ -186,22 +188,4 @@ async function unblack(g) {
   window.dispatchEvent(new Event('data-changed'));
 }
 
-function downloadCsv(rows) {
-  const n = (c) => (c / 100).toFixed(2).replace('.', ',');
-  const safe = (v) => {
-    let s = String(v ?? '');
-    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-    return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const lines = [
-    ['#', 'Ad Soyad', 'Telefon', 'Sənəd №', 'E-poçt', 'DM', 'Qara siyahı', 'Səbəb', 'Səfər', 'Son səfər', 'Cəmi ödəyib', 'Qeyd'],
-    ...rows.map((g) => [g.id, g.name, g.phone, g.id_document, g.email, g.regular ? 'DM' : '', g.blacklisted ? 'bəli' : '', g.blacklist_reason,
-      g.visits, String(g.last_visit || '').slice(0, 10), n(g.spent), g.notes]),
-  ];
-  const csv = '\ufeff' + lines.map((l) => l.map(safe).join(';')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = `qonaqlar-${new Date().toISOString().slice(0, 10)}.csv`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
+const downloadExcel = (rows) => saveXlsx(guestsSheet(rows, { hotel: settings.hotel_name, currency: settings.currency, date: today() }), `qonaqlar-${today()}.xlsx`);

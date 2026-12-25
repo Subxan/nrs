@@ -196,12 +196,18 @@ export async function openStayForm({ room_id = null } = {}) {
 }
 
 // ------------------------------------------------------------------ payments, extend, check-out, void
+/** " (otaq 30,00 ₼ · restoran 12,00 ₼)" when restaurant orders are on the bill too. */
+const debtParts = (s) => {
+  const res = Math.min(s.due, s.res_due || 0);
+  if (!(res > 0)) return '';
+  return s.due > res ? ` (otaq ${money(s.due - res)} · restoran ${money(res)})` : ' (restoran)';
+};
 export function openStayPayment(stay) {
   openModal({
     title: `Ödəniş · ${stay.guest_name}`,
     body: `
       <form class="form">
-        ${stay.due > 0 ? `<p class="hint">Qalan borc: <strong class="neg">${money(stay.due)}</strong></p>` : ''}
+        ${stay.due > 0 ? `<p class="hint">Qalan borc: <strong class="neg">${money(stay.due)}</strong>${esc(debtParts(stay))}</p>` : ''}
         ${payFields(stay.due > 0 ? fromCents(stay.due) : '')}
         <div class="form-error" hidden></div>
         <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Ödənişi qeyd et</button></footer>
@@ -297,7 +303,7 @@ function stayDetails(stay, question, note) {
     tiles: [
       { icon: 'door', label: 'Otaq', value: String(stay.room_number ?? ''), line: '12 saatlıq' },
       { icon: 'clock', label: 'Vaxt', value: `${fmtStamp(stay.started_at)} → ${timeOf(stay.due_at)}`, line: stay.due_at < nowStamp() ? 'vaxtı bitib' : `çıxış ${fmtStamp(stay.due_at)}` },
-      { icon: 'card', label: 'Ödəniş', value: money(stay.price), badge: stay.due > 0 ? [`Borc · ${money(stay.due)}`, 'bad'] : paid > 0 ? ['Ödənilib', 'good'] : ['—', 'info'] },
+      { icon: 'card', label: 'Ödəniş', value: money(stay.price + (stay.restaurant || 0)), badge: stay.due > 0 ? [`Borc · ${money(stay.due)}${debtParts(stay)}`, 'bad'] : paid > 0 ? ['Ödənilib', 'good'] : ['—', 'info'] },
     ],
     note,
   });
@@ -326,7 +332,7 @@ export async function checkoutStay(row) {
     body: `
       <form class="form">
         ${stayDetails(stay, 'çıxış edir.', 'Çıxışdan sonra otaq çirkli kimi qeyd olunacaq.')}
-        <h4>Alınan ödəniş · qalıq ${money(stay.due)}</h4>
+        <h4>Alınan ödəniş · qalıq ${money(stay.due)}${esc(debtParts(stay))}</h4>
         ${payFields(fromCents(stay.due))}
         <p class="pay-note" data-pay-note hidden></p>
         <div class="form-error" hidden></div>
@@ -462,14 +468,17 @@ const METHOD_NAME = { cash: 'nağd', card: 'POS', transfer: 'köçürmə' };
 export async function openStayDetails(stayId) {
   let s;
   try { s = await get(`/stays/${stayId}`); } catch (e) { return toast(e.message, 'error'); }
-  const orders = s.transactions.filter((t) => t.category === 'Restoran');
-  const room = s.transactions.filter((t) => t.category !== 'Restoran');
+  const orders = s.transactions.filter((t) => t.category === 'Restoran' && !t.settles);
+  const paid = s.transactions.filter((t) => t.category !== 'Restoran' || t.settles);
+  const resOwed = Math.max(0, Math.min(s.due, s.res_due || 0));
+  const what = (t) => (t.settles ? 'Restoran sifarişləri' : t.category === 'Restoran' ? (t.description && !t.plain ? t.description : 'Restoran') : t.description || t.category);
+  const how = (t) => (t.type === 'charge' || t.on_account ? (t.voided ? '' : resOwed > 0 ? '<span class="neg">çıxışda ödəyəcək</span>' : '<span class="muted">sonradan ödənilib</span>') : METHOD_NAME[t.method] || esc(t.method));
   const row = (t) => `
     <tr class="${t.voided ? 'voided' : ''}">
       <td class="nowrap">${fmtShort(t.created_at.slice(0, 10))} ${timeOf(t.created_at)}</td>
-      <td>${esc(t.category === 'Restoran' ? (t.description && !t.plain ? t.description : 'Restoran') : t.description || t.category)}
+      <td>${esc(what(t))}
         ${t.voided ? `<div class="muted small">ləğv edildi${t.voided_by ? ` · ${esc(personName(t.voided_by))}` : ''}${t.voided_at ? ` · ${timeOf(t.voided_at)}` : ''}</div>` : ''}</td>
-      <td>${METHOD_NAME[t.method] || esc(t.method)}</td>
+      <td>${how(t)}</td>
       <td class="muted">${esc(t.created_by ? personName(t.created_by) : '')}</td>
       <td class="num strong">${money(t.amount)}</td>
       <td class="actions">${can('shift') && !t.voided && s.status !== 'void' ? `<button type="button" class="icon-btn" title="Ləğv et" data-void="${t.id}">${icon('close')}</button>` : ''}</td>
@@ -502,15 +511,15 @@ export async function openStayDetails(stayId) {
       </dl>
       ${filesCard(g.files, { guestId: g.id })}` : ''}
       <div class="ctiles">
-        <div class="ctile"><div class="ct-label">${icon('door')} Otaq</div><div class="ct-value">${money(s.room_paid)}</div><div class="ct-line">qiymət ${money(s.price)}${s.due > 0 ? ` · borc ${money(s.due)}` : ''}</div></div>
-        <div class="ctile"><div class="ct-label">${icon('utensils')} Sifarişlər</div><div class="ct-value">${money(s.restaurant)}</div><div class="ct-line">${orders.filter((t) => !t.voided).length} sifariş</div></div>
-        <div class="ctile"><div class="ct-label">${icon('cash')} Cəmi</div><div class="ct-value">${money(s.room_paid + s.restaurant)}</div><div class="ct-line">${s.persons} nəfər</div></div>
+        <div class="ctile"><div class="ct-label">${icon('door')} Otaq</div><div class="ct-value">${money(s.room_paid)}</div><div class="ct-line">qiymət ${money(s.price)}${s.due > resOwed ? ` · borc ${money(s.due - resOwed)}` : ''}</div></div>
+        <div class="ctile"><div class="ct-label">${icon('utensils')} Sifarişlər</div><div class="ct-value">${money(s.restaurant)}</div><div class="ct-line">${orders.filter((t) => !t.voided).length} sifariş${resOwed ? ` · borc ${money(resOwed)}` : ''}</div></div>
+        <div class="ctile"><div class="ct-label">${icon('cash')} Ödənilib</div><div class="ct-value">${money(s.room_paid + s.restaurant_paid)}</div><div class="ct-line">${s.due > 0 ? `qalıb ${money(s.due)}` : `${s.persons} nəfər`}</div></div>
       </div>
       ${s.offline ? `<p class="hint">${icon('info')} İnternet olmadan yalnız ümumi məlumat görünür. Telefon, vəsiqə, düzəliş və ödənişlərin siyahısı internet qayıdanda açılacaq.</p>` : `
       <h4>${icon('utensils')} Sifarişlər</h4>
       ${table(orders, 'Bu qonaq heç nə sifariş etməyib.')}
-      <h4>${icon('door')} Otaq ödənişləri</h4>
-      ${table(room, 'Otaq üçün ödəniş yazılmayıb.')}`}
+      <h4>${icon('cash')} Ödənişlər</h4>
+      ${table(paid, 'Ödəniş yazılmayıb.')}`}
       ${s.changes?.length ? `<h4>${icon('clock')} Dəyişikliklər</h4><ul class="change-list">${s.changes.map((c) => `
         <li><span class="muted">${fmtStamp(c.at)}</span> <strong>${esc(personName(c.by) || '—')}</strong>
           ${STAY_CHANGE[c.field] || esc(c.field)}: ${stayChangeValue(c.field, c.old_value)} → ${stayChangeValue(c.field, c.new_value)}</li>`).join('')}</ul>` : ''}
@@ -544,21 +553,41 @@ export function openRestaurant(stays = [], stayId = null) {
           <option value="">Otaqsız (ayrıca satış)</option>
           ${active.map((s) => `<option value="${s.id}" ${s.id === stayId ? 'selected' : ''}>${esc(s.room_number)} · ${esc(s.guest_name)}</option>`).join('')}
         </select></label>
+        <div class="pay-head" data-when hidden><h4>Ödəniş</h4>
+          <div class="seg small" role="group" aria-label="Nə vaxt ödəyir">
+            <button type="button" class="on" aria-pressed="true" data-pay="now">İndi ödəyir</button>
+            <button type="button" aria-pressed="false" data-pay="later">Çıxışda ödəyəcək</button>
+          </div></div>
         <div class="grid-2">
           <label class="field"><span>Məbləğ</span>${moneyInput('amount', '', 'autofocus')}</label>
-          <label class="field"><span>Ödəmə üsulu</span><select name="method">${options(SHIFT_METHODS, 'cash')}</select></label>
+          <label class="field" data-method><span>Ödəmə üsulu</span><select name="method">${options(SHIFT_METHODS, 'cash')}</select></label>
         </div>
         <label class="field"><span>Nə alınıb</span><input name="description" placeholder="məs. 2 çay, səhər yeməyi"></label>
+        <p class="pay-note" data-later-note hidden>Qonağın borcuna yazılacaq, pul çıxışda alınacaq.</p>
         <div class="form-error" hidden></div>
         <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Qeyd et</button></footer>
       </form>`,
     onMount(el, close) {
-      handleForm(el.querySelector('form'), async (v) => {
+      const f = el.querySelector('form');
+      let later = false;
+      // Only a guest who is still in the hotel can pay at check-out.
+      const sync = () => {
+        const inHotel = active.find((s) => String(s.id) === f.stay_id.value)?.status === 'in';
+        if (!inHotel) later = false;
+        el.querySelector('[data-when]').hidden = !inHotel;
+        el.querySelector('[data-method]').hidden = later;
+        el.querySelector('[data-later-note]').hidden = !later;
+        el.querySelectorAll('[data-pay]').forEach((b) => { const on = (b.dataset.pay === 'later') === later; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+      };
+      el.querySelectorAll('[data-pay]').forEach((b) => b.addEventListener('click', () => { later = b.dataset.pay === 'later'; sync(); }));
+      f.stay_id.addEventListener('change', sync);
+      sync();
+      handleForm(f, async (v) => {
         const amount = cents(v.amount, 'Məbləğ');
         if (!(amount > 0)) throw new Error('Sıfırdan böyük məbləğ daxil edin');
-        await post('/shift/restaurant', { ...v, amount, stay_id: v.stay_id ? Number(v.stay_id) : null });
+        await post('/shift/restaurant', { ...v, amount, stay_id: v.stay_id ? Number(v.stay_id) : null, on_account: later });
         close();
-        toast(`Restoran: ${money(amount)} qeyd edildi`);
+        toast(`Restoran: ${money(amount)} ${later ? 'qonağın borcuna yazıldı' : 'qeyd edildi'}`);
         changed();
       }, { name: 'restaurant', title: 'Restoran satışı', main: 'amount' });
     },

@@ -162,3 +162,50 @@ test('a guest whose time is up but who has not left keeps the room', async () =>
   ok(await anna.post(`/stays/${s.id}/checkout`));
   assert.equal(await free(day(0), day(1)), true);
 });
+
+test('a restaurant order left for check-out: a debt until then, restaurant money when it is paid', async () => {
+  const s = await stay(rooms.length - 1, 'Yeməkli Qonaq');
+  const sum = async () => ok(await boss.get('/shift/current')).summary;
+  const start = await sum();
+  const order = (body) => anna.post('/shift/restaurant', { amount: 1200, stay_id: s.id, on_account: true, ...body });
+  const tea = ok(await order({ description: '2 çay' }));
+  assert.deepEqual([tea.type, tea.method], ['charge', '']);
+  ok(await anna.post('/shift/restaurant', { amount: 300, stay_id: s.id })); // paid at once, as before
+  assert.equal((await order({ stay_id: null })).status, 400, 'somebody has to owe it');
+
+  let d = await details(s.id);
+  assert.deepEqual([d.due, d.res_due, d.restaurant, d.restaurant_paid], [4200, 1200, 1500, 300]);
+  let now = await sum();
+  assert.equal(now.restaurant - start.restaurant, 300, 'no money until it is paid');
+  let row = ok(await anna.get('/shift/current')).stays.find((x) => x.id === s.id);
+  assert.deepEqual([row.total, row.due, row.res_due, row.orders.map((o) => o.on_account)], [300, 4200, 1200, [true, false]]);
+  assert.equal(ok(await anna.get('/shift/current')).in_house.find((x) => x.id === s.id).due, 4200);
+  assert.equal(ok(await anna.get('/shift/current')).reservation_money.filter((t) => t.stay_id).length, 0);
+
+  // Part of the money goes to the room first; the rest at check-out is split by itself.
+  ok(await anna.post(`/stays/${s.id}/pay`, { cash: 1000 }));
+  d = await details(s.id);
+  assert.deepEqual([d.room_paid, d.due, d.res_due], [1000, 3200, 1200]);
+  ok(await anna.post(`/stays/${s.id}/checkout`, { cash: 2500, pos: 700 }));
+  d = await details(s.id);
+  assert.deepEqual([d.due, d.res_due, d.room_paid, d.restaurant, d.restaurant_paid], [0, 0, 3000, 1500, 1500]);
+  assert.deepEqual(d.transactions.filter((t) => t.settles).map((t) => [t.category, t.method, t.amount]), [['Restoran', 'cash', 500], ['Restoran', 'card', 700]]);
+  now = await sum();
+  assert.deepEqual([now.room - start.room, now.restaurant - start.restaurant, now.income - start.income], [3000, 1500, 4500]);
+  row = ok(await anna.get('/shift/current')).stays.find((x) => x.id === s.id);
+  assert.deepEqual([row.total, row.res_cash, row.res_pos, row.orders.length], [4500, 800, 700, 2]);
+  assert.equal((await order({})).status, 400, 'the guest has left');
+
+  // Counted once in the report, and the guest's page counts orders, not payments of them.
+  const r = ok(await boss.get(`/reports/summary?from=${day(0)}&to=${day(0)}`));
+  assert.equal(r.revenue.byCategory.Restoran, now.restaurant);
+  const past = ok(await boss.get(`/guests/${s.guest_id}`)).stays[0];
+  assert.deepEqual([past.orders, past.orders_sum, past.paid], [2, 1500, 4500]);
+
+  // A paid order can't be removed before its payment; taking the payment back brings the debt back.
+  assert.equal((await anna.post(`/transactions/${tea.id}/void`)).status, 400);
+  for (const t of d.transactions.filter((x) => x.settles)) ok(await anna.post(`/transactions/${t.id}/void`));
+  assert.equal((await details(s.id)).due, 1200);
+  ok(await anna.post(`/transactions/${tea.id}/void`));
+  assert.equal((await details(s.id)).due, 0);
+});

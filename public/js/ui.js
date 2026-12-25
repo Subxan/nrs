@@ -543,12 +543,12 @@ export function toast(message, type = 'ok') {
 }
 
 /** "İxrac": one button that opens Çap / Excel underneath (the menu is opened and closed in app.js). */
-export function exportMenu({ print = true, csv = true } = {}) {
+export function exportMenu({ print = true, excel = true } = {}) {
   return `<div class="menu-wrap">
     <button type="button" class="btn ghost" data-menu aria-haspopup="true" aria-expanded="false">${icon('download')} İxrac ${icon('chevron')}</button>
     <div class="dropdown" role="menu" hidden>
       ${print ? `<button type="button" role="menuitem" data-print>${icon('printer')}<span>Çap et<em>printer və ya PDF</em></span></button>` : ''}
-      <button type="button" role="menuitem" data-csv ${csv ? '' : 'disabled'}>${icon('download')}<span>Excel<em>.csv faylı</em></span></button>
+      <button type="button" role="menuitem" data-excel ${excel ? '' : 'disabled'}>${icon('download')}<span>Excel<em>.xlsx faylı</em></span></button>
     </div></div>`;
 }
 

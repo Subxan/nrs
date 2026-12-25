@@ -4,6 +4,8 @@ import {
   esc, money, fmtShort, fmtStamp, timeOf, nowStamp, empty, can, whoText, SHIFT_METHODS, settings, confirmDialog, exportMenu, personName, toast } from '../ui.js';
 import { voidTransaction, openReservationExtend, openCheckout } from '../actions.js';
 import { icon } from '../icons.js';
+import { saveXlsx } from '../xlsx.js';
+import { shiftSheet } from '../exports.js';
 import {
   openStayForm, openStayDetails, openStayPayment, openStayExtend, checkoutStay, voidStay, editStay,
   openRestaurant, openShiftExpense, openWage, openShiftDialog, closeShiftDialog, takeoverDialog,
@@ -379,11 +381,13 @@ function sheetView(el, data, rooms, { live }) {
       </div>
     </div>`;
 
+  // Everyone in the rooms on a 12-hour stay, those who came in an earlier shift too.
+  const inRooms = () => data.in_house || stays.filter((x) => x.status === 'in');
   const stayOf = (id) => stays.find((x) => x.id === Number(id));
   if (live) wireHandover(el, data, true, rate);
   const actions = {
     pay: (x) => openStayPayment(x),
-    res: (x) => openRestaurant(stays, x.id),
+    res: (x) => openRestaurant([...stays.filter((s) => s.id === x.id), ...inRooms().filter((s) => s.id !== x.id)], x.id),
     extend: (x) => openStayExtend(x, rate(x.room_id)),
     out: (x) => checkoutStay(x),
     edit: (x) => editStay(x),
@@ -396,46 +400,14 @@ function sheetView(el, data, rooms, { live }) {
     voidTransaction(t);
   }));
   el.querySelector('[data-new-stay]')?.addEventListener('click', () => openStayForm());
-  el.querySelector('[data-res]')?.addEventListener('click', () => openRestaurant(stays.filter((x) => x.status === 'in')));
+  el.querySelector('[data-res]')?.addEventListener('click', () => openRestaurant(inRooms()));
   el.querySelector('[data-exp]')?.addEventListener('click', () => openShiftExpense());
   el.querySelector('[data-wage]')?.addEventListener('click', () => openWage());
   el.querySelector('[data-close-shift]')?.addEventListener('click', () => closeShiftDialog(s));
   el.querySelector('[data-print]').addEventListener('click', () => window.print());
-  el.querySelector('[data-csv]').addEventListener('click', () => downloadCsv(data));
+  el.querySelector('[data-excel]').addEventListener('click', () => downloadExcel(data));
 }
 
-// ------------------------------------------------------------------ Excel (CSV) download
-function downloadCsv({ shift, stays, restaurant, expenses, wages, summary: s }) {
-  const n = (c) => (c ? (c / 100).toFixed(2).replace('.', ',') : '');
-  const rows = [
-    [`Növbə #${shift.id}`, shift.opened_at, shift.closed_at || 'açıq'],
-    [],
-    ['#', 'Ad Soyad', 'Nəfər', 'Nömrə', 'DM', 'Giriş', 'Çıxış', 'Otaq', 'Otaq nağd', 'Otaq POS', 'Res nağd', 'Res POS', 'Cəmi', 'Borc', 'Status'],
-    ...stays.map((x, i) => [i + 1, x.guest_name, x.persons, x.phone, x.regular ? 'DM' : '', x.started_at, x.ended_at || x.due_at, x.room_number,
-      n(x.room_cash), n(x.room_pos + x.room_transfer), n(x.res_cash), n(x.res_pos + x.res_transfer), n(x.total), n(Math.max(0, x.due)),
-      { in: 'oteldə', out: 'çıxıb', void: 'ləğv' }[x.status]]),
-    ...restaurant.filter((t) => !t.voided).map((t) => ['', `Restoran: ${t.description}`, '', '', '', t.created_at, '', '', '', '', t.method === 'cash' ? n(t.amount) : '', t.method !== 'cash' ? n(t.amount) : '', n(t.amount)]),
-    [],
-    ['Xərclər', 'Məbləğ', 'Kateqoriya', 'Üsul', 'Kim'],
-    ...expenses.filter((t) => !t.voided).map((t) => [t.description || t.category, n(t.amount), t.category, SHIFT_METHODS[t.method] || '', t.created_by]),
-    [],
-    ['Əmək haqqı', 'Məbləğ', '', 'Üsul', 'Kim'],
-    ...wages.filter((t) => !t.voided).map((t) => [t.description, n(t.amount), '', SHIFT_METHODS[t.method] || '', t.created_by]),
-    [],
-    ['Otaq', n(s.room)], ['Restoran', n(s.restaurant)], ['Yekun', n(s.income)], ['Xərclər', n(s.expenses)], ['Əmək haqqı', n(s.wages)],
-    ['Xalis', n(s.net)], ['Açılışda kassa', n(s.opening_cash)], ['Kassada olmalı', n(s.expected_cash)],
-    ['POS', n(s.in_by.card - s.out_by.card)], ['Köçürmə', n(s.in_by.transfer - s.out_by.transfer)],
-    ...(s.counted_cash != null ? [['Sayılan nağd', n(s.counted_cash)], ['Fərq', n(s.difference)]] : []),
-  ];
-  const q = (v) => {
-    const t = String(v ?? '');
-    if (/^-?\d+(,\d+)?$/.test(t)) return t;
-    return /[;"\n]/.test(t) || /^[=+\-@]/.test(t) ? `"${t.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"` : t;
-  };
-  const csv = '\ufeff' + rows.map((r) => r.map(q).join(';')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = `novbe-${shift.id}-${shift.opened_at.slice(0, 10)}.csv`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
+// ------------------------------------------------------------------ Excel download
+const downloadExcel = (data) => saveXlsx(shiftSheet(data, { hotel: settings.hotel_name, currency: settings.currency, methods: SHIFT_METHODS, who: personName }),
+  `novbe-${data.shift.id}-${data.shift.opened_at.slice(0, 10)}.xlsx`);

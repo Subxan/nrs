@@ -224,10 +224,30 @@ function plusHours(stamp, h) {
 }
 const paidOf = (b) => ({ cash: b.cash || 0, card: b.pos || 0, transfer: b.transfer || 0 });
 const total = (p) => p.cash + p.card + p.transfer;
+/** Which part of a payment is for restaurant orders left on the bill: the room's debt comes first (payStay in src/shifts.js). */
+function settle(s, paid) {
+  let roomLeft = Math.max(0, s.due - (s.res_due || 0));
+  let resLeft = Math.max(0, s.res_due || 0);
+  return Object.entries(paid).map(([method, amount]) => {
+    const res = Math.min(resLeft, Math.max(0, amount - roomLeft));
+    roomLeft = Math.max(0, roomLeft - (amount - res));
+    resLeft -= res;
+    return { method, room: amount - res, res };
+  });
+}
+/** The debt after a payment; returns its parts. */
+function pay(s, paid) {
+  const parts = settle(s, paid);
+  s.due -= total(paid);
+  s.res_due = (s.res_due || 0) - parts.reduce((a, p) => a + p.res, 0);
+  return parts;
+}
+const onBill = (i) => i.path.endsWith('/restaurant') && i.body.on_account && i.body.stay_id;
+const addOrder = (s, i) => { s.due += i.body.amount; s.res_due = (s.res_due || 0) + i.body.amount; };
 
 const newStay = (i, id) => ({
   id, room_id: i.body.room_id, room_number: i.room.number, room_rate: i.room.rate, guest_name: i.body.guest_name, regular: 0,
-  persons: Number(i.body.persons) || 1, started_at: i.body.started_at || i.at, due_at: i.due_at, ended_at: null, price: i.body.price, due: i.body.price - total(paidOf(i.body)),
+  persons: Number(i.body.persons) || 1, started_at: i.body.started_at || i.at, due_at: i.due_at, ended_at: null, price: i.body.price, due: i.body.price - total(paidOf(i.body)), res_due: 0,
   notes: i.body.notes || '', status: 'in',
 });
 /** Applies one entry to a list of guests in rooms (12-hour stays). */
@@ -235,10 +255,11 @@ function onStays(list, i, ids) {
   const id = ids[stayOf(i)] ?? stayOf(i);
   if (i.path === '/stays') { list.push({ ...newStay(i, ids[i.tmp] ?? i.tmp), pending: waiting(i) }); return; }
   const s = list.find((x) => x.id === id);
-  if (!s || !i.path.startsWith('/stays/')) return;
+  if (!s || !(i.path.startsWith('/stays/') || onBill(i))) return;
   s.pending ||= waiting(i);
+  if (onBill(i)) { addOrder(s, i); return; }
   if (i.path.endsWith('/extend')) { s.due_at = plusHours(s.due_at, i.body.hours); s.price += i.body.price; s.due += i.body.price; }
-  s.due -= total(paidOf(i.body));
+  pay(s, paidOf(i.body));
   if (i.path.endsWith('/checkout')) list.splice(list.indexOf(s), 1);
 }
 
@@ -254,7 +275,7 @@ function onSheet(d, i, ids) {
     if (m === 'cash' && sum.expected_cash != null) sum.expected_cash += a;
     return;
   }
-  const before = d.in_house.find((x) => x.id === (ids[stayOf(i)] ?? stayOf(i)));
+  const before = structuredClone(d.in_house.find((x) => x.id === (ids[stayOf(i)] ?? stayOf(i)))); // as it was before this entry
   onStays(d.in_house, i, ids);
   const take = (part, method, amount) => {
     if (!amount) return;
@@ -273,6 +294,7 @@ function onSheet(d, i, ids) {
   };
   if (i.path.startsWith('/stays')) {
     let s;
+    let parts;
     if (i.path === '/stays') {
       s = { ...newStay(i, ids[i.tmp] ?? i.tmp), ...zero, orders: [], earlier_shift: false };
       d.stays.push(s);
@@ -280,12 +302,14 @@ function onSheet(d, i, ids) {
     } else {
       s = row();
       if (s && i.path.endsWith('/extend')) { s.due_at = plusHours(s.due_at, i.body.hours); s.price += i.body.price; s.due += i.body.price; }
-      if (s) s.due -= total(paidOf(i.body));
+      if (s) parts = pay(s, paidOf(i.body));
       if (s && i.path.endsWith('/checkout')) { s.status = 'out'; s.ended_at = i.at; }
     }
-    for (const [m, a] of Object.entries(paidOf(i.body))) {
-      take('room', m, a);
-      if (s) { s[`room_${column[m]}`] += a; s.total += a; }
+    parts ||= Object.entries(paidOf(i.body)).map(([method, room]) => ({ method, room, res: 0 }));
+    for (const { method: m, room, res } of parts) {
+      take('room', m, room);
+      take('restaurant', m, res);
+      if (s) { s[`room_${column[m]}`] += room; s[`res_${column[m]}`] += res; s.total += room + res; }
     }
     if (s) s.pending ||= waiting(i);
     return;
@@ -294,6 +318,11 @@ function onSheet(d, i, ids) {
   const method = i.path.endsWith('/wage') ? 'cash' : i.body.method || 'cash';
   const tx = { id: -Number.parseInt(i.key.slice(0, 10), 16), description: i.body.description || '', category: i.body.category || '', amount, method,
     created_at: i.at, created_by: i.who, voided: 0, pending: waiting(i) };
+  if (onBill(i)) { // paid at check-out: no money in the drawer yet
+    const s = row();
+    if (s) { addOrder(s, i); s.orders.push({ ...tx, method: '', on_account: true }); s.pending ||= waiting(i); }
+    return;
+  }
   if (i.path.endsWith('/restaurant')) {
     take('restaurant', method, amount);
     const s = i.body.stay_id ? row() : null;
@@ -317,7 +346,7 @@ function onMap(d, i, ids) {
     if (!r.occupant) r.state = 'arriving';
     return;
   }
-  if (!i.path.startsWith('/stays')) return;
+  if (!i.path.startsWith('/stays') && !onBill(i)) return;
   const id = ids[stayOf(i)] ?? stayOf(i);
   const room = d.rooms.find((r) => (i.path === '/stays' ? r.id === i.body.room_id : r.occupant?.kind === 'stay' && r.occupant.id === id));
   if (!room) return;
@@ -371,6 +400,7 @@ function stayOffline(id) {
   const inRoom = d.in_house.find((x) => x.id === id);
   const s = d.stays?.find((x) => x.id === id) || inRoom;
   if (!s) return null;
-  return { ...inRoom, ...s, offline: true, guest: null, changes: [], transactions: (s.orders || []).map((o) => ({ ...o, category: 'Restoran', voided: 0 })), room_paid: s.price - Math.max(0, s.due),
-    restaurant: (s.res_cash || 0) + (s.res_pos || 0) + (s.res_transfer || 0) };
+  return { ...inRoom, ...s, offline: true, guest: null, changes: [], transactions: (s.orders || []).map((o) => ({ ...o, category: 'Restoran', voided: 0 })),
+    room_paid: s.price - Math.max(0, s.due - (s.res_due || 0)), restaurant: (s.orders || []).reduce((a, o) => a + o.amount, 0),
+    restaurant_paid: (s.res_cash || 0) + (s.res_pos || 0) + (s.res_transfer || 0) };
 }
