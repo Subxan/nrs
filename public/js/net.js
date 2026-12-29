@@ -5,6 +5,15 @@ export const net = { down: false, slow: 0, cut: new AbortController() }; // cut:
 const EVERY = 5000;
 let timer; let checking = null;
 
+/** A request's time limit; `cut` ends it too. AbortSignal.any would do, but Chrome on Windows 7 stops at 109 and hasn't got it. */
+export function limit(ms, cut) {
+  const c = new AbortController();
+  const stop = () => c.abort();
+  const t = setTimeout(stop, ms);
+  if (cut?.aborted) stop(); else cut?.addEventListener('abort', stop);
+  return { signal: c.signal, done() { clearTimeout(t); cut?.removeEventListener('abort', stop); } };
+}
+
 const changed = () => window.dispatchEvent(new Event('net-change'));
 export function setDown(down) {
   clearTimeout(timer);
@@ -18,11 +27,12 @@ export function setDown(down) {
 export function checkNet() {
   checking ||= (async () => {
     let ok = false;
+    const time = limit(8000);
     try {
-      const r = await fetch('/api/auth/me', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      const r = await fetch('/api/auth/me', { cache: 'no-store', signal: time.signal });
       await r.json(); // the hosting's own error page is not the app answering
       ok = r.status < 500;
-    } catch { /* unreachable */ }
+    } catch { /* unreachable */ } finally { time.done(); }
     checking = null;
     setDown(!ok);
     return ok;

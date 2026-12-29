@@ -2,7 +2,7 @@
 // - pressed twice quickly: the second press waits for the first one's answer;
 // - the connection dropped and the same form is sent again within a few minutes: it has the same key.
 // - sent again much later from the same form or its draft: keepKey() carries the key over.
-import { checkNet, watchSlow, net } from './net.js';
+import { checkNet, watchSlow, limit, net } from './net.js';
 
 const pending = new Map(); // path + contents → { key, at, promise }
 const newKey = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -54,6 +54,7 @@ export async function api(path, { method = 'GET', body, key, timeout, happened }
   const text = body ? JSON.stringify(body) : undefined;
   const big = text?.length > 50000; // a photo: takes its time on a weak connection
   const done = big ? () => {} : watchSlow();
+  const time = limit(timeout || (big ? 180000 : method === 'GET' ? 25000 : 60000), net.cut.signal);
   let res; let data;
   try {
     res = await fetch('/api' + path, {
@@ -61,13 +62,13 @@ export async function api(path, { method = 'GET', body, key, timeout, happened }
       headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}),
         ...(happened ? { 'X-Happened-At': happened } : {}) },
       body: text,
-      signal: AbortSignal.any([net.cut.signal, AbortSignal.timeout(timeout || (big ? 180000 : method === 'GET' ? 25000 : 60000))]),
+      signal: time.signal,
     });
     data = await res.json();
   } catch {
     if (!res || res.ok || res.status >= 500) throw noAnswer(method, res && !res.ok ? res.status : 0);
     data = {};
-  } finally { done(); }
+  } finally { done(); time.done(); }
   if (!res.ok) {
     // Session expired or logged out elsewhere: show the login screen.
     if (res.status === 401 && data.code === 'unauthorized') window.dispatchEvent(new Event('auth-required'));
