@@ -46,6 +46,7 @@ function hotelTab(el) {
         </div>
         <div class="grid-2">
           <label class="field"><span>Çek printerinin kağızı</span><select name="receipt_width">${options({ 80: '80 mm', 58: '58 mm' }, String(settings.receipt_width || 80))}</select></label>
+          <label class="field"><span>Çekdə telefon</span><input name="receipt_phone" maxlength="60" value="${esc(settings.receipt_phone || '')}" placeholder="məs. (012) 000 00 00"></label>
           <label class="field"><span>Restoran hesabının sonunda yazı</span><input name="receipt_note" maxlength="200" value="${esc(settings.receipt_note || '')}" placeholder="məs. Nuş olsun!"></label>
         </div>
         <label class="check"><input type="checkbox" name="blind_count" ${settings.blind_count !== '0' ? 'checked' : ''}>

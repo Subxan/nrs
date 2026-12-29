@@ -214,6 +214,7 @@ route('PUT', '/api/settings', 'settings', ({ body }) => {
     setSetting('hour_rate', body.hour_rate === '' || body.hour_rate === null ? '' : int(body.hour_rate, 'Saatlıq qiymət', { min: 0, max: 10000000 }));
   }
   if (body.receipt_width !== undefined) setSetting('receipt_width', String(body.receipt_width) === '58' ? '58' : '80');
+  if (body.receipt_phone !== undefined) setSetting('receipt_phone', str(body.receipt_phone, 60));
   if (body.receipt_note !== undefined) setSetting('receipt_note', str(body.receipt_note, 200));
   if (body.currency !== undefined) {
     const cur = str(body.currency, 3).toUpperCase();

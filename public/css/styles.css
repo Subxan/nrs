@@ -1150,21 +1150,22 @@ body.net-bar-on:has(.pos-screen) .alert-stack { bottom: 60px; }
 }
 
 /* ---- slips for the receipt printer: only the slip is printed, as wide as the paper */
-#slip { display: none; }
+#slip { position: absolute; left: -9999px; top: 0; visibility: hidden; padding: 2mm 2mm 4mm; color: #000; background: #fff; font: 13px/1.4 Arial, sans-serif; }
+#slip.w80 { width: 72mm; } #slip.w58 { width: 48mm; padding-inline: 1mm; font-size: 11px; }
+#slip hr { border: 0; border-top: 1px dashed #000; margin: 5px 0; }
+.s-title { text-align: center; font-size: 17px; font-weight: 700; letter-spacing: .12em; margin-bottom: 6px; }
+.s-note { text-align: center; margin-top: 6px; }
+.s-row { display: flex; justify-content: space-between; gap: 8px; }
+.s-row span:last-child { white-space: nowrap; }
+.s-line { display: grid; grid-template-columns: 1fr 3.2em 4.6em; gap: 4px; margin: 2px 0; overflow-wrap: anywhere; }
+.s-line span:nth-child(n+2) { text-align: right; } .s-line small { display: block; font-size: 11px; }
+.s-total { font-size: 16px; font-weight: 700; } .w58 .s-total { font-size: 13px; }
+.s-dish { font-size: 17px; font-weight: 700; margin: 4px 0; } .s-dish em { display: block; font-size: 13px; }
+.s-sign { margin-top: 30px; border-top: 1px solid #000; text-align: center; }
 @media print {
   /* What browser extensions add beside the body too. */
   html:has(body.printing-slip) > *:not(head, body), body.printing-slip > *:not(#slip) { display: none !important; }
   html, body.printing-slip { min-height: 0; }
   body.printing-slip { display: block; padding: 0 !important; }
-  body.printing-slip #slip { display: block; padding: 2mm 3mm 8mm; color: #000; background: #fff; font: 12px/1.35 Arial, sans-serif; }
-  #slip.w80 { width: 76mm; } #slip.w58 { width: 52mm; padding-inline: 2mm; font-size: 11px; }
-  #slip hr { border: 0; border-top: 1px dashed #000; margin: 5px 0; }
-  .s-title { text-align: center; font-size: 16px; font-weight: 700; }
-  .s-sub, .s-note { text-align: center; } .s-note { margin-top: 6px; }
-  .s-row { display: flex; justify-content: space-between; gap: 8px; }
-  .s-row span:last-child { white-space: nowrap; }
-  .s-item { font-weight: 600; }
-  .s-total { font-size: 16px; font-weight: 700; }
-  .s-dish { font-size: 16px; font-weight: 700; margin: 4px 0; } .s-dish em { display: block; font-size: 13px; }
-  .s-sign { margin-top: 26px; border-top: 1px solid #000; text-align: center; }
+  body.printing-slip #slip { position: static; visibility: visible; }
 }
