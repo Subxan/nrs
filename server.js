@@ -31,6 +31,7 @@ const TYPES = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.wasm': 'application/wasm',
+  '.woff': 'font/woff',
   '.txt': 'text/plain; charset=utf-8',
 };
 

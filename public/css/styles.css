@@ -41,7 +41,7 @@
   color-scheme: light;
   --tl-label: 112px;
   --tl-day: 44px;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, Manat, sans-serif;
   font-size: 14px;
   color: var(--ink);
 }
@@ -1184,3 +1184,13 @@ body.net-bar-on.on-pos .alert-stack { bottom: 60px; }
 .xp-what .muted { display: block; font-size: 12px; }
 .xp-list .num { white-space: nowrap; }
 tr.clickable { cursor: pointer; }
+
+/* Windows 7 has no ₼ in its fonts and shows a box: this one holds that sign alone, used only where the others lack it. */
+@font-face { font-family: Manat; src: url("../img/manat.woff") format("woff"); unicode-range: U+20BC; font-display: swap; }
+a.um-item { text-decoration: none; box-sizing: border-box; }
+/* An old computer (theme-boot.js) */
+html.lite *, html.lite *::before, html.lite *::after { transition: none !important; animation: none !important; }
+html.lite .card, html.lite .stat, html.lite .tile { box-shadow: none; }
+.speed-good, .speed-mid, .speed-bad { font-weight: 700; }
+.speed-good { color: var(--pos); }
+.speed-bad { color: var(--neg); }

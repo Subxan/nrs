@@ -6,6 +6,8 @@ if (!window.structuredClone) window.structuredClone = function (x) { return x ==
   var t = localStorage.getItem('theme') || 'system';
   var dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  // A computer with one or two cores: no movement or shadows for it to draw (styles.css, html.lite).
+  if ((navigator.hardwareConcurrency || 4) <= 2) document.documentElement.classList.add('lite');
   // A file that got stuck on a weak connection would leave the page waiting for good: say so and offer another try.
   setTimeout(function () {
     var note = document.getElementById('boot-note');

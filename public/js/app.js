@@ -17,7 +17,9 @@ import { startAlerts } from './alerts.js';
 import { net } from './net.js';
 import { clearDrafts, draftsFor } from './draft.js';
 import { offlinePage, drawBar, waitingCount } from './offline.js';
-import { clearKept, flush } from './outbox.js';
+import { clearKept, flush, drawFromMemory, endMemory, changedSince } from './outbox.js';
+import { startVisit, seen, endVisit } from './visits.js';
+import { speedPage } from './views/speed.js';
 import { startIcons, icon } from './icons.js';
 import { dashboardPage } from './views/dashboard.js';
 import { guestsPage } from './views/guests.js';
@@ -39,6 +41,7 @@ const routes = [
   [/^\/money$/, moneyPage, '/money', 'finance'],
   [/^\/shift-report$/, shiftReportPage, '/shift-report', 'finance'],
   [/^\/expenses$/, expensesPage, '/expenses', 'finance'],
+  [/^\/speed$/, speedPage, '', 'any'],
   [/^\/users$/, () => location.replace('#/settings?tab=staff'), '/settings', 'admin'], // old address
   [/^\/settings$/, settingsPage, '/settings', 'settings|rooms|admin|finance'],
 ];
@@ -98,7 +101,24 @@ let renderId = 0;
 let booted = false; // signed in and the first page drawn; false while the program was opened without internet
 let offlineShown = false; // the last known state is on screen instead of the page asked for
 
-async function render() {
+// Opened by a click, a page answers at once: as it was a moment ago if it has been open before (then it is brought up
+// to date behind), otherwise its name and "Yüklənir". Before, the old page stayed until the server had answered.
+let touched = false; // something was typed on the page: it isn't drawn again under the person's hands
+view.addEventListener('input', () => { touched = true; });
+const busy = () => touched || document.querySelector('.modal-backdrop') || view.querySelector('.dropdown:not([hidden])');
+async function bringUpToDate(id, used) {
+  markRefresh('spin');
+  const changed = await changedSince(used).catch(() => false);
+  while (changed && id === renderId && busy()) {
+    if (touched) break;
+    await new Promise((r) => { setTimeout(r, 500); });
+  }
+  if (id !== renderId) return;
+  if (changed && !touched) render({ quick: true, again: true }); else markRefresh('');
+}
+const QUICK = /^\/(dashboard|shift|pos|map|housekeeping|reservations|guests|money|shift-report|expenses)?$/;
+
+async function render({ quick = false, open = false, again = false } = {}) {
   const id = ++renderId;
   const [path, qs = ''] = (location.hash.slice(1) || '/').split('?');
   const match = routes.find(([re]) => re.test(path));
@@ -123,12 +143,30 @@ async function render() {
       Object.assign(ctx.query, q);
     },
   };
+  const visit = open && path !== '/speed' ? startVisit(path) : null;
+  if (open) {
+    touched = false;
+    const was = view.firstElementChild;
+    setTimeout(() => {
+      if (id !== renderId) return;
+      if (was && view.firstElementChild === was) {
+        document.body.classList.remove('on-pos');
+        const name = document.querySelector('.sidebar [data-nav].active')?.textContent.trim() || '';
+        view.innerHTML = `<div class="page"><header class="page-head"><div><h1>${esc(name)}</h1></div></header><section class="card"><div class="loading">Yüklənir…</div></section></div>`;
+      }
+      if (visit) seen(visit);
+    }, 120);
+  }
+  const used = quick && !qs && QUICK.test(path) ? drawFromMemory() : null;
   try {
-    await page(view, ctx);
+    try { await page(view, ctx); } finally { endMemory(used); }
+    if (visit) endVisit(visit);
     if (id === renderId) addHeadTools();
+    if (id === renderId && used?.size && !again) bringUpToDate(id, used);
     offlineShown = false;
     document.body.classList.toggle('on-pos', !!view.querySelector('.pos-screen'));
   } catch (e) {
+    if (visit) endVisit(visit, true);
     if (id === renderId && e.network) { offlineShown = true; offlinePage(view); return; }
     if (id === renderId) view.innerHTML = `<div class="page"><div class="error-box">Səhifəni yükləmək alınmadı: ${esc(e.message)}</div></div>`;
   }
@@ -191,7 +229,7 @@ async function start() {
   await loadSettings(me.settings).catch((e) => toast(e.message, 'error'));
   // The owner / manager / accountant starts on the dashboard: everything at a glance.
   if (can('finance') && ['', '#', '#/'].includes(location.hash)) history.replaceState(null, '', '#/dashboard');
-  render();
+  render({ open: true });
   startAlerts();
   if (can('checkinout') || can('reservations.edit') || can('guests')) setTimeout(() => prepareReader().catch(() => {}), 60000);
   drawBar();
@@ -229,7 +267,7 @@ window.addEventListener('net-change', () => {
   flush().catch(() => 0).then((n) => { if (!n) window.dispatchEvent(new Event('data-changed')); });
 });
 
-window.addEventListener('hashchange', () => booted && !loggedOut() && render());
+window.addEventListener('hashchange', () => booted && !loggedOut() && render({ quick: true, open: true }));
 window.addEventListener('data-changed', () => booted && !loggedOut() && render());
 window.addEventListener('auth-required', () => !loggedOut() && showLogin());
 // The account menu above the user card: theme, password, log out. The chevron turns when it opens.

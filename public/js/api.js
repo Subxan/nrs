@@ -3,6 +3,8 @@
 // - the connection dropped and the same form is sent again within a few minutes: it has the same key.
 // - sent again much later from the same form or its draft: keepKey() carries the key over.
 import { checkNet, watchSlow, limit, net } from './net.js';
+import { forget } from './outbox.js';
+import { waited } from './visits.js';
 
 const pending = new Map(); // path + contents → { key, at, promise }
 const newKey = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -56,6 +58,8 @@ export async function api(path, { method = 'GET', body, key, timeout, happened }
   const done = big ? () => {} : watchSlow();
   const time = limit(timeout || (big ? 180000 : method === 'GET' ? 25000 : 60000), net.cut.signal);
   let res; let data;
+  const at = performance.now();
+  if (method !== 'GET') forget();
   try {
     res = await fetch('/api' + path, {
       method,
@@ -68,7 +72,7 @@ export async function api(path, { method = 'GET', body, key, timeout, happened }
   } catch {
     if (!res || res.ok || res.status >= 500) throw noAnswer(method, res && !res.ok ? res.status : 0);
     data = {};
-  } finally { done(); time.done(); }
+  } finally { done(); time.done(); if (method === 'GET') waited(performance.now() - at); else forget(); }
   if (!res.ok) {
     // Session expired or logged out elsewhere: show the login screen.
     if (res.status === 401 && data.code === 'unauthorized') window.dispatchEvent(new Event('auth-required'));

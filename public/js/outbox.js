@@ -34,7 +34,21 @@ function kept(key) {
   const k = read(KEPT + key, null);
   return k && Date.now() - k.at < MAX_AGE ? k : null;
 }
-export const clearKept = () => Object.keys(localStorage).filter((k) => k.startsWith(KEPT)).forEach((k) => localStorage.removeItem(k));
+// In this tab only: the answers of the pages opened before, so that going back to one shows it at once (app.js, render)
+// and the server is asked behind it. Emptied by every write: what was saved is never followed by an older picture.
+const memory = new Map(); // address → { at, text }
+let writes = 0;
+let quick = null; // while a page is being drawn from memory: address → the text it was given
+export function forget() { writes++; memory.clear(); }
+export const drawFromMemory = () => (quick = new Map());
+export const endMemory = (q) => { if (quick === q) quick = null; };
+/** Asks again for what a page was drawn from; true if anything is different now. */
+export async function changedSince(q) {
+  const plain = (t) => t.replace(/"now":"[^"]*"/g, '');
+  return (await Promise.all([...q].map(async ([path, text]) => plain(JSON.stringify(await get(path))) !== plain(text)))).some(Boolean);
+}
+
+export const clearKept = () => forget() || Object.keys(localStorage).filter((k) => k.startsWith(KEPT)).forEach((k) => localStorage.removeItem(k));
 /** The rooms as last known, with what was written since: { at, rooms } or null. */
 export function lastRooms() {
   const k = kept('/map');
@@ -46,6 +60,20 @@ export async function refreshKept() {
   await Promise.all(['/map', '/shift/current', '/rooms', '/staff', ...(can('reservations.view') ? ['/availability/blocks'] : []), ...(can('shift') ? ['/pos/menu', '/pos/checks'] : [])].map((p) => get(p).catch(() => {})));
 }
 
+// Quick clicks between pages: the same question isn't sent again while its answer is still on the way.
+const asking = new Map(); // address → { at, writes, answer }
+async function ask(path, options) {
+  const now = Date.now();
+  let a = asking.get(path);
+  if (!a || a.writes !== writes || now - a.at > 3000) {
+    a = { at: now, writes, answer: api(path, options) };
+    asking.set(path, a);
+    const mine = a;
+    a.answer.catch(() => {}).then(() => { if (asking.get(path) === mine) asking.delete(path); });
+  }
+  return structuredClone(await a.answer);
+}
+
 let redrawn = 0;
 /** GET. For the pages in KEEP: the last answer, with the waiting entries added, when the server can't be reached. */
 export async function get(path) {
@@ -55,10 +83,18 @@ export async function get(path) {
   const at = Date.now();
   const stay = /^\/stays\/(-?\d+)$/.exec(path);
   const free = /^\/availability\?check_in=([\d-]+)&check_out=([\d-]+)(?:&exclude=(\d+))?$/.exec(path);
+  const had = quick && !net.down && memory.get(key || path);
+  if (had && at - had.at < 10 * 60000) { quick.set(path, had.text); return JSON.parse(had.text); }
+  const before = writes;
   if (stay && stay[1] < 0) { const s = stayOffline(Number(stay[1])); if (s) return s; }
   try {
-    const data = await api(path, old || stay || free ? { timeout: 8000 } : {});
+    const data = await ask(path, old || stay || free ? { timeout: 8000 } : {});
     if (key) keep(key, data, at);
+    if (before === writes && !(memory.get(key || path)?.at > at)) {
+      memory.delete(key || path);
+      memory.set(key || path, { at, text: JSON.stringify(data) });
+      if (memory.size > 40) memory.delete(memory.keys().next().value);
+    }
     return data;
   } catch (e) {
     if (!e.network) throw e;
