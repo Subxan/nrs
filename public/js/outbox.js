@@ -46,6 +46,7 @@ export async function refreshKept() {
   await Promise.all(['/map', '/shift/current', '/rooms', '/staff', ...(can('reservations.view') ? ['/availability/blocks'] : []), ...(can('shift') ? ['/pos/menu', '/pos/checks'] : [])].map((p) => get(p).catch(() => {})));
 }
 
+let redrawn = 0;
 /** GET. For the pages in KEEP: the last answer, with the waiting entries added, when the server can't be reached. */
 export async function get(path) {
   path = real(path);
@@ -64,7 +65,8 @@ export async function get(path) {
     const from = old ? overlay(key, old) : stay ? stayOffline(Number(stay[1])) : free ? availability(free[1], free[2], Number(free[3] || 0)) : null;
     if (!from) throw e;
     // Only slow, not down: draw the page again with fresh data as soon as the server answers.
-    checkNet().then((ok) => { if (ok) setTimeout(() => window.dispatchEvent(new Event('data-changed')), 3000); });
+    // Not again and again: on a connection that stays weak the screen would never come to rest.
+    if (Date.now() - redrawn > 60000) checkNet().then((ok) => { if (ok) { redrawn = Date.now(); setTimeout(() => window.dispatchEvent(new Event('data-changed')), 3000); } });
     return from;
   }
 }

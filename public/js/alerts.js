@@ -144,11 +144,12 @@ async function checkRooms() {
   for (const a of mine) showReady(a);
 }
 
-async function check() {
+let ticks = 0;
+async function check(tick) {
   checkRooms();
   if (loggedOut() || !can('checkinout')) return;
   let data;
-  try { data = await get('/stays/active'); refreshKept(); } catch (e) {
+  try { data = await get('/stays/active'); if (!tick || ++ticks % 4 === 0) refreshKept(); } catch (e) {
     if (!e.network) return;
     data = { stays: lastStays, now: nowStamp() }; // no internet: the times are known, keep warning
   }
@@ -175,9 +176,9 @@ export function startAlerts() {
     stack = document.createElement('div');
     stack.className = 'alert-stack noprint';
     document.body.append(stack);
-    window.addEventListener('data-changed', () => setTimeout(check, 300));
+    window.addEventListener('data-changed', () => setTimeout(check, 300, false));
   }
   clearInterval(timer);
-  timer = setInterval(check, 30 * 1000); // a waiting guest reaches housekeeping within half a minute
+  timer = setInterval(check, 30 * 1000, true); // a waiting guest reaches housekeeping within half a minute
   check();
 }

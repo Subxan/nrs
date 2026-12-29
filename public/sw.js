@@ -5,7 +5,7 @@
 // No hotel data is kept here (/api/ is never touched); the last known state is kept by js/offline.js.
 const SHELL = 'shell-';
 const READER = 'reader'; // the document reader's files (js/ocr.js): kept across versions of the program
-const WAIT = 3000; // a weak connection: after this long the kept page opens instead
+const WAIT = 1500; // a weak connection: after this long the kept page opens instead
 
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(saveShell().catch(() => {})); });
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
@@ -55,7 +55,7 @@ self.addEventListener('fetch', (e) => {
     // After the page has had its files: fetched side by side, the page would wait for this copy on a weak connection.
     e.waitUntil(new Promise((r) => { setTimeout(r, 10000); }).then(saveShell).catch(() => {}));
   } else if (url.pathname.startsWith('/v/')) {
-    e.respondWith(caches.match(e.request).then((kept) => kept || fetch(e.request)));
+    e.respondWith(caches.match(e.request, { cacheName: SHELL + url.pathname.split('/')[2] }).then((kept) => kept || fetch(e.request)));
   } else if (url.pathname.startsWith('/ocr/')) {
     e.respondWith(readerFile(e));
   }

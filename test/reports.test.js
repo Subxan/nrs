@@ -162,3 +162,26 @@ test('a dirty room for today\'s guest: warned, late after check-in time, "waitin
   assert.equal((await post(`/reservations/${r.id}/checkin`)).status, 200);
   assert.equal(await find(), undefined);
 });
+
+test('expenses by day: who got wages, what the rest went on, nothing that was taken back', async () => {
+  const past = d(-400);
+  if (!(await get('/shift/current')).data.open) assert.equal((await post('/shift/open', { opening_cash: 0 })).status, 200);
+  const cook = (await post('/staff', { name: 'Aşpaz Test', role: 'Aşpaz', daily_wage: 3000 })).data;
+  const wage = async (b) => { const r = await post('/shift/wage', b); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
+  await wage({ staff_id: cook.id, amount: 3000 });
+  await wage({ staff_id: cook.id, amount: 500, description: 'əlavə saat' });
+  await wage({ name: 'Usta', amount: 700 });
+  const wrong = await wage({ name: 'Səhv', amount: 9900 });
+  await post(`/transactions/${wrong.id}/void`);
+  await post('/shift/expense', { category: 'Ərzaq', description: 'çörək', amount: 250 });
+  await post('/transactions', { type: 'expense', category: 'Təmir', amount: 1100, method: 'card', date: past });
+  const t = (await get(`/reports/expenses?from=${d(0)}&to=${d(0)}`)).data;
+  assert.deepEqual(t.people.map(({ name, role, days, total, daily_wage }) => ({ name, role, days, total, daily_wage })), [
+    { name: 'Aşpaz Test', role: 'Aşpaz', days: 1, total: 3500, daily_wage: 3000 }, { name: 'Usta', role: '', days: 1, total: 700, daily_wage: 0 }]);
+  assert.equal(t.rows.find((x) => x.amount === 500).note, 'əlavə saat');
+  assert.equal(t.categories.find((c) => c.name === 'Ərzaq').total >= 250, true);
+  assert.equal(t.rows.some((x) => x.id === wrong.id), false);
+  assert.equal(t.rows.reduce((a, x) => a + x.amount, 0), [...t.people, ...t.categories].reduce((a, x) => a + x.total, 0));
+  assert.deepEqual((await get(`/reports/expenses?from=${past}&to=${past}`)).data.rows.map((x) => [x.category, x.amount]), [['Təmir', 1100]]);
+  assert.equal((await get('/reports/expenses?from=x&to=y')).status, 400);
+});

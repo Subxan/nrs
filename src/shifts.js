@@ -9,7 +9,7 @@
 import { disconnectPhoneOf } from './phone.js';
 import { readinessAlerts, readinessText } from './readiness.js';
 import { db, tx, getSettings } from './db.js';
-import { HttpError, nowStamp, writtenAt, phoneNo, finNo, str, int, oneOf } from './util.js';
+import { HttpError, nowStamp, writtenAt, phoneNo, finNo, str, int, oneOf, date } from './util.js';
 import { can } from './auth.js';
 import { initGuests, resolveGuest, assertNotBlacklisted, autoRegular, correctGuest, setFin, guestSummary } from './guests.js';
 import { filesOfGuest, isReception } from './files.js';
@@ -542,6 +542,36 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
       people.set(r.person, p);
     }
     return { from: query.from || '', to: query.to || '', person, rows, totals, by_person: [...people.values()].sort((a, b) => b.shifts - a.shifts) };
+  });
+
+  // Everything paid out in a period, newest day first; who got how much in wages, and what the rest went on.
+  route('GET', '/api/reports/expenses', 'finance', ({ query }) => {
+    const from = date(query.from, 'Başlanğıc tarix');
+    const to = date(query.to, 'Son tarix');
+    const people = new Map();
+    const categories = new Map();
+    const rows = db.prepare(`SELECT t.id, t.date, t.created_at, t.created_by, t.category, t.description, t.amount, t.method, t.shift_id, t.staff_id,
+        s.name AS staff_name, s.role, s.daily_wage
+      FROM transactions t LEFT JOIN staff s ON s.id = t.staff_id
+      WHERE t.type = 'expense' AND t.voided = 0 AND t.date BETWEEN ? AND ? ORDER BY t.date DESC, t.id DESC`).all(from, to).map((t) => {
+      const { staff_name, role, daily_wage, staff_id, ...x } = t;
+      if (t.category !== WAGE) {
+        const c = categories.get(t.category) || { name: t.category, count: 0, total: 0 };
+        c.count += 1; c.total += t.amount;
+        categories.set(t.category, c);
+        return { ...x, wage: false };
+      }
+      // Written as "ad" or "ad — qeyd".
+      const cut = t.description.indexOf(' — ');
+      const written = cut < 0 ? t.description : t.description.slice(0, cut);
+      const key = staff_id ? `s${staff_id}` : `n${written.toLocaleLowerCase('az')}`;
+      const p = people.get(key) || { key, name: staff_name || written, role: role || '', daily_wage: daily_wage || 0, dates: new Set(), total: 0, last: t.date };
+      p.dates.add(t.date); p.total += t.amount;
+      people.set(key, p);
+      return { ...x, wage: true, person: p.name, person_key: key, note: cut < 0 ? '' : t.description.slice(cut + 3) };
+    });
+    return { from, to, rows, people: [...people.values()].map(({ dates, ...p }) => ({ ...p, days: dates.size })).sort((a, b) => b.total - a.total),
+      categories: [...categories.values()].sort((a, b) => b.total - a.total) };
   });
 
   route('GET', '/api/shifts/:id', 'any', ({ params, user }) => {

@@ -129,6 +129,16 @@ export const reportSheet = ({ rows, totals: x, person }, { hotel, currency, from
   sums: { 5: { n: x.stays }, 6: x.room, 7: x.restaurant, 8: x.income, 9: x.expenses, 10: x.wages, 11: x.net, 12: x.cash_in, 13: x.card_in, 16: x.difference },
 });
 
+export const expensesSheet = (list, { hotel, currency, from, to, picked = '', methods, who = (v) => v }) => listSheet({
+  name: 'Xərclər', title: `${hotel} · Xərclər`,
+  meta: [`${stamp(from).trim()} – ${stamp(to).trim()}`, picked, `Məbləğlər: ${currency}`].filter(Boolean).join('   ·   '),
+  columns: [
+    ['Tarix', 13, (x) => day(x.date)], ['Növ', 20, (x) => t(x.category)], ['Kimə / nəyə', 30, (x) => t(x.wage ? x.person : x.description || x.category, S.wrap)], ['Qeyd', 24, (x) => t(x.note || '', S.wrap)],
+    ['Məbləğ', 13, (x) => money(x.amount)], ['Üsul', 12, (x) => t(methods[x.method] || '', S.mid)], ['Yazan', 16, (x) => t(x.created_by ? who(x.created_by) : '')], ['Növbə', 9, (x) => t(x.shift_id || '', S.mid)],
+  ],
+  list, sums: { 4: list.reduce((a, x) => a + x.amount, 0) },
+});
+
 export const guestsSheet = (list, { hotel, currency, date }) => listSheet({
   name: 'Qonaqlar', title: `${hotel} · Qonaqlar`, meta: [stamp(date).trim(), `${list.length} qonaq`, `Məbləğlər: ${currency}`].join('   ·   '),
   columns: [

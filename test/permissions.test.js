@@ -82,7 +82,7 @@ test('receptionist: reservations, check-in and guest payments, but no finance or
 
   assert.equal((await rena.get('/frontdesk')).data.stats.cash_today, null, 'cash total is finance information');
   for (const [m, u, b] of [
-    ['get', '/transactions'], ['get', `/reports/summary?from=${today()}&to=${today()}`],
+    ['get', '/transactions'], ['get', `/reports/summary?from=${today()}&to=${today()}`], ['get', `/reports/expenses?from=${today()}&to=${today()}`],
     ['post', '/transactions', { type: 'expense', amount: 100 }], ['get', '/users'], ['get', '/groups'],
     ['put', '/settings', { hotel_name: 'X' }], ['post', '/rooms', { number: '999', floor: 9 }],
   ]) {

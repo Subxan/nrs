@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { handleApi } from './src/api.js';
 import { authEnabled, createInitialUsers } from './src/auth.js';
+import { bundle } from './src/bundle.js';
+import { icon } from './public/js/icons.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -82,29 +84,20 @@ async function assetVersion() {
   return hash.digest('hex').slice(0, 10);
 }
 
-/** The scripts a page's module needs, itself included. */
-const graphs = new Map(); // version + module → its files
-async function modulesOf(entry, v) {
-  const key = `${v} ${entry}`;
-  if (!graphs.has(key)) {
-    const seen = new Set([entry]);
-    for (const f of seen) { // grows while it is walked
-      const text = await fs.readFile(path.join(PUBLIC, f), 'utf8');
-      for (const [, rel] of text.matchAll(/(?:\bfrom|^import) '(\.[^']+\.js)'/gm)) seen.add(path.posix.join(path.posix.dirname(f), rel));
-    }
-    graphs.clear();
-    graphs.set(key, [...seen]);
-  }
-  return graphs.get(key);
+/** The program as one script (src/bundle.js), made once for each version; null: the files are sent as they are. */
+const PROGRAM = '/js/app.js';
+let made = { v: '', script: null };
+function program(v) {
+  if (made.v !== v) made = { v, script: bundle(PUBLIC, PROGRAM).catch((e) => { console.error('bundle:', e.message); return null; }) };
+  return made.script;
 }
 
-/** A page with its own scripts, styles and images linked under the current version. All its modules are asked for at once:
- *  otherwise the browser finds them step by step, which takes seconds on a weak connection. */
+/** A page with its own scripts, styles and images linked under the current version, and the menu's icons in it:
+ *  they are there at once, not when the program has been read. */
 async function versionedIndex(html) {
   const v = await assetVersion();
-  const entry = /<script type="module" src="(\/js\/[\w/]+\.js)">/.exec(html)?.[1];
-  if (entry) html = html.replace('</head>', `${(await modulesOf(entry, v)).map((f) => `  <link rel="modulepreload" href="${f}">\n`).join('')}</head>`);
-  return html.replace(/(\s(?:src|href)=")\/(js|css|img)\//g, `$1/v/${v}/$2/`);
+  return html.replace(/(<[^>]*\sdata-icon="(\w+)")([^>]*>)/g, (_, tag, name, end) => `${tag} data-iconed${end}${icon(name)}`)
+    .replace(/(\s(?:src|href)=")\/(js|css|img)\//g, `$1/v/${v}/$2/`);
 }
 
 /** The files the page needs, for sw.js to keep them (the program then opens without internet too). */
@@ -112,7 +105,9 @@ async function shellList() {
   const all = await fs.readdir(PUBLIC, { recursive: true, withFileTypes: true });
   const files = all.filter((e) => e.isFile()).map((e) => `/${path.relative(PUBLIC, path.join(e.parentPath, e.name)).split(path.sep).join('/')}`)
     .filter((f) => /^\/(js|css|img)\//.test(f) && !/\/tel\.\w+$/.test(f)).sort();
-  return { version: await assetVersion(), files };
+  const version = await assetVersion();
+  const one = await program(version);
+  return { version, files: one ? files.filter((f) => !f.startsWith('/js/') || f === PROGRAM || f.endsWith('-boot.js')) : files };
 }
 
 async function serveStatic(res, pathname) {
@@ -129,7 +124,7 @@ async function serveStatic(res, pathname) {
   const file = path.join(PUBLIC, path.normalize(rel));
   if (!file.startsWith(PUBLIC + path.sep)) return res.writeHead(403, NO_STORE).end();
   try {
-    let data = await fs.readFile(file);
+    let data = (versioned && rel === PROGRAM && await program(await assetVersion())) || await fs.readFile(file);
     if (rel.endsWith('.html')) data = await versionedIndex(data.toString('utf8'));
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
       'Cache-Control': versioned || rel.startsWith('/ocr/') ? IMMUTABLE : 'no-cache' });

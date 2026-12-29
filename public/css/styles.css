@@ -48,7 +48,7 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); display: flex; min-height: 100vh; }
-body.booting .sidebar nav, body.booting .user-box { visibility: hidden; } /* until the icons are there */
+body.booting:not(.nav-ready) .sidebar nav, body.booting .user-box { visibility: hidden; } /* until it is known who is here */
 .boot-note { padding: 28px; color: var(--ink-3); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -1176,3 +1176,11 @@ body.net-bar-on.on-pos .alert-stack { bottom: 60px; }
   body.printing-slip { display: block; padding: 0 !important; }
   body.printing-slip #slip { position: static; visibility: visible; }
 }
+
+/* Xərclər: a day's payments under each other, the sums in line */
+.xp-days td { vertical-align: top; }
+.xp-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.xp-list li { display: flex; gap: 14px; justify-content: space-between; align-items: baseline; }
+.xp-what .muted { display: block; font-size: 12px; }
+.xp-list .num { white-space: nowrap; }
+tr.clickable { cursor: pointer; }

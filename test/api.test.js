@@ -182,15 +182,27 @@ test('the list of files kept for opening without internet is complete and curren
   const html = await (await fetch(`${at}/`)).text();
   assert.ok(html.includes(`/v/${version}/js/app.js`), 'same version as the page');
   for (const f of files) assert.equal((await fetch(`${at}/v/${version}${f}`)).status, 200, f);
-  // Every module reached from app.js is in the list, or the program would not start offline.
+  // Every module reached from app.js is in the one script, or the program would not start offline.
+  const script = await (await fetch(`${at}/v/${version}/js/app.js`)).text();
   const seen = new Set();
   const walk = async (f) => {
     if (seen.has(f)) return;
     seen.add(f);
-    assert.ok(files.includes(f), `${f} is kept`);
+    assert.ok(script.includes(`{ // ${f}`), `${f} is kept`);
     const code = await (await fetch(at + f)).text();
     for (const m of code.matchAll(/from '(\.[^']+)'/g)) await walk(new URL(m[1], at + f).pathname);
   };
   await walk('/js/app.js');
   assert.ok(seen.size > 20);
+});
+
+test('the program comes as one script, with the menu icons in the page itself', async () => {
+  const at = `http://127.0.0.1:${PORT}`;
+  const html = await (await fetch(at)).text();
+  assert.match(html, /data-icon="clock" data-iconed><svg/);
+  const { version, files } = await (await fetch(`${at}/shell.json`)).json();
+  assert.deepEqual(files.filter((f) => f.startsWith('/js/')), ['/js/app.js', '/js/nav-boot.js', '/js/theme-boot.js']);
+  const script = await (await fetch(`${at}/v/${version}/js/app.js`)).text();
+  assert.doesNotMatch(script, /^(import|export)\b/m);
+  assert.ok(script.includes('// /js/views/pos.js'));
 });

@@ -12,6 +12,7 @@ import { settingsPage } from './views/settings.js';
 import { housekeepingPage } from './views/housekeeping.js';
 import { shiftPage } from './views/shift.js';
 import { shiftReportPage } from './views/shiftReport.js';
+import { expensesPage } from './views/expenses.js';
 import { startAlerts } from './alerts.js';
 import { net } from './net.js';
 import { clearDrafts, draftsFor } from './draft.js';
@@ -37,6 +38,7 @@ const routes = [
   [/^\/guests\/(\d+)$/, guestsPage, '/guests', 'guests'],
   [/^\/money$/, moneyPage, '/money', 'finance'],
   [/^\/shift-report$/, shiftReportPage, '/shift-report', 'finance'],
+  [/^\/expenses$/, expensesPage, '/expenses', 'finance'],
   [/^\/users$/, () => location.replace('#/settings?tab=staff'), '/settings', 'admin'], // old address
   [/^\/settings$/, settingsPage, '/settings', 'settings|rooms|admin|finance'],
 ];
@@ -51,6 +53,7 @@ function applyPermissions() {
     while (n && !n.classList.contains('nav-group')) { if (!n.hidden) any = true; n = n.nextElementSibling; }
     g.hidden = !any;
   });
+  localStorage.setItem('nav', [...document.querySelectorAll('.sidebar nav > *')].map((e) => (e.hidden ? 1 : 0)).join('')); // nav-boot.js
 }
 
 // "Yenilə" turns until the fresh data is on the page (long enough to be seen), then shows a tick.
@@ -131,8 +134,8 @@ async function render() {
   }
 }
 
-export async function loadSettings() {
-  Object.assign(settings, await get('/settings'));
+export async function loadSettings(known) {
+  Object.assign(settings, known || await get('/settings'));
   get('/staff/names').then((n) => Object.assign(staffNames, n)).catch(() => {});
   document.getElementById('hotel-name').textContent = settings.hotel_name;
   document.title = `${settings.hotel_name} · Otel idarəetməsi`;
@@ -144,6 +147,7 @@ const loggedOut = () => document.body.classList.contains('logged-out');
 function showLogin(hotelName = settings.hotel_name) {
   document.querySelectorAll('.modal-backdrop').forEach((m) => m.remove());
   document.body.classList.add('logged-out');
+  localStorage.removeItem('nav');
   clearKept(); // guests' names don't stay on a computer nobody is signed in to
   drawBar();
   renderId++; // cancel any page that is still loading
@@ -181,9 +185,10 @@ async function start() {
   document.getElementById('avatar').textContent = me.user ? me.user.username.slice(0, 1).toUpperCase() : 'H';
   document.querySelectorAll('[data-account]').forEach((e) => { e.hidden = !me.user; });
   applyPermissions();
+  document.body.classList.remove('booting');
   if (me.auth_enabled && !me.logged_in) return showLogin(me.hotel_name);
   document.body.classList.remove('logged-out');
-  await loadSettings().catch((e) => toast(e.message, 'error'));
+  await loadSettings(me.settings).catch((e) => toast(e.message, 'error'));
   // The owner / manager / accountant starts on the dashboard: everything at a glance.
   if (can('finance') && ['', '#', '#/'].includes(location.hash)) history.replaceState(null, '', '#/dashboard');
   render();
@@ -200,6 +205,7 @@ function boot() {
   return start().catch((e) => {
     if (e.network) {
       booted = false;
+      document.body.classList.remove('booting');
       document.body.classList.add('offline-boot');
       offlinePage(view);
       return;
@@ -241,7 +247,6 @@ userMenu.addEventListener('click', (e) => { if (e.target.closest('.um-item')) se
 initTheme(document.getElementById('theme-switch'));
 enhanceDates();
 startIcons();
-document.body.classList.remove('booting');
 startPagers();
 // Drop-down menus on pages ("İxrac"): open on click, close on a choice, outside click or Esc.
 document.addEventListener('click', (e) => {

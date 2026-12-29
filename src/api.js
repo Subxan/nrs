@@ -115,7 +115,8 @@ async function handleAuth(req, res, url, send) {
   if (route === 'GET /api/auth/me') {
     const enabled = authEnabled();
     const user = enabled ? currentUser(req) : null;
-    return send(200, { auth_enabled: enabled, logged_in: !enabled || !!user, user, hotel_name: getSettings().hotel_name });
+    return send(200, { auth_enabled: enabled, logged_in: !enabled || !!user, user, hotel_name: getSettings().hotel_name,
+      ...(!enabled || user ? { settings: getSettings() } : {}) }); // with it the page opens a request sooner
   }
   if (route === 'POST /api/auth/login') {
     const key = clientKey(req);

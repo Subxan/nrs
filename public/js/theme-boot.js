@@ -15,5 +15,5 @@ if (!window.structuredClone) window.structuredClone = function (x) { return x ==
     b.className = 'btn small'; b.textContent = 'Yenidən yüklə';
     b.onclick = function () { location.reload(); };
     note.appendChild(b);
-  }, 15000);
+  }, 8000);
 })();
