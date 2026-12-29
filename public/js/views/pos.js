@@ -41,12 +41,12 @@ const open = (c) => { start({ ...structuredClone(c), pay: { cash: 0, card: 0, tr
 window.addEventListener('keydown', (e) => {
   const screen = document.querySelector('.pos-screen');
   if (!screen || !cur || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.modal-backdrop')) return;
-  const pad = /^Numpad(\d|Decimal|Enter)$/.exec(e.code)?.[1];
+  const pad = /^Numpad(\d|Decimal|Enter|Add|Subtract)$/.exec(e.code)?.[1];
   const q = e.target.closest?.('input, textarea, select');
   if (q && (!pad || q.value)) return; // writing in the search box
-  const k = pad ? { Decimal: ',', Enter: 'Enter' }[pad] || pad : /^[\d.,]$/.test(e.key) ? e.key.replace('.', ',') : e.key;
+  const k = pad ? { Decimal: ',', Enter: 'Enter', Add: '+', Subtract: '-' }[pad] || pad : /^[\d.,]$/.test(e.key) ? e.key.replace('.', ',') : e.key;
   if (k === 'Enter' && !ui.pad && !pad) return;
-  const b = { Backspace: 'back', Delete: 'C', Escape: 'C', Enter: 'enter' }[k] || (/^[\d,]$/.test(k) ? k : '');
+  const b = { Backspace: 'back', Delete: 'C', Escape: 'C', Enter: 'enter', '+': 'more', '-': 'less' }[k] || (/^[\d,]$/.test(k) ? k : '');
   if (!b) return;
   e.preventDefault(); // Enter would press the last product again
   screen.dispatchEvent(new CustomEvent('pad', { detail: b }));
@@ -256,10 +256,11 @@ function saleScreen(el, { guests }) {
     $('[data-place]').textContent = place(cur);
     $('[data-sub]').textContent = [cur.guest_name, cur.id && `№ ${cur.id}`, cur.note].filter(Boolean).join(' · ');
     $('[data-lines]').innerHTML = cur.lines.length ? cur.lines.map((l) => `
-      <button type="button" class="pos-line ${l.uid === ui.line ? 'on' : ''} ${l.state}" data-line="${esc(l.uid)}" ${l.state === 'void' ? 'disabled' : ''}>
+      <div class="pos-row"><button type="button" class="pos-line ${l.uid === ui.line ? 'on' : ''} ${l.state}" data-line="${esc(l.uid)}" ${l.state === 'void' ? 'disabled' : ''}>
         <span class="q">${QTY(l.qty)}</span><span class="n">${esc(l.name)}${l.sent ? ` <i title="Mətbəxə verilib">${icon('check')}</i>` : ''}
           ${l.note || l.state !== 'ok' ? `<em>${esc([l.state === 'treat' && 'ikram', l.state === 'void' && 'silinib', l.reason, l.note].filter(Boolean).join(' · '))}</em>` : ''}</span>
-        <span class="p">${l.state === 'ok' ? cellMoney(lineSum(l)) : '—'}</span></button>`).join('') : '<p class="muted pos-hint">Sağdan məhsul seçin. Əvvəl rəqəm yığsanız, o qədər əlavə olunar.</p>';
+        <span class="p">${l.state === 'ok' ? cellMoney(lineSum(l)) : '—'}</span></button>${l.state === 'void' ? ''
+          : `<button type="button" class="pos-less" data-less="${esc(l.uid)}" title="Birini azalt" aria-label="${esc(l.name)}: birini azalt">${icon('minus')}</button>`}</div>`).join('') : '<p class="muted pos-hint">Sağdan məhsul seçin. Əvvəl rəqəm yığsanız, o qədər əlavə olunar.</p>';
     const row = (label, v, cls = '', x = '') => `<div class="${cls}"><span>${label}</span><span>${v}${x}</span></div>`;
     $('[data-sums]').innerHTML = `${t.discount ? row('Cəm', money(t.gross)) + row(`Endirim${cur.discount_pct ? ` ${cur.discount_pct}%` : ''}`, `−${money(t.discount)}`, 'neg') : ''}
       ${row('Yekun', money(t.total), 'total')}
@@ -283,6 +284,8 @@ function saleScreen(el, { guests }) {
     return q;
   }
   async function setQty(l, q) { l.qty = q; edited(); }
+  /** One less of it; the last one goes off the bill as "Sil" does (with a reason, if it was already written). */
+  async function less(l) { ui.line = l.uid; if (l.qty > 100) await setQty(l, l.qty - 100); else await actions.remove(); }
   const asks = (i) => i.open_price && !i.price; // a product with a price is sold at it; "Qiymət" can still change an open one
   function add(i) {
     const v = typed();
@@ -426,8 +429,12 @@ function saleScreen(el, { guests }) {
     else if (ui.pad.length < 8 && !(k === ',' && ui.pad.includes(','))) ui.pad += k === ',' && !ui.pad ? '0,' : k;
     draw();
   };
-  // Enter: the typed number is the chosen line's quantity.
-  el.querySelector('.pos-screen').addEventListener('pad', (e) => { if (e.detail !== 'enter') pad(e.detail); else if (ui.pad) actions.qty(); });
+  // Enter: the typed number is the chosen line's quantity; + and −: one more, one less of it.
+  el.querySelector('.pos-screen').addEventListener('pad', async (e) => {
+    const l = line();
+    if (e.detail === 'enter') { if (ui.pad) actions.qty(); } else if (e.detail === 'more') { if (l) setQty(l, l.qty + 100); }
+    else if (e.detail === 'less') el.querySelector(`[data-less="${l?.uid}"]`)?.click(); else pad(e.detail);
+  });
 
   let busy = false;
   el.querySelector('.pos-screen').addEventListener('click', async (e) => {
@@ -450,9 +457,9 @@ function saleScreen(el, { guests }) {
       else cur.pay[d.pay] += a;
       draw(); return;
     }
-    if (!d.do || busy) return;
+    if (!(d.do || d.less) || busy) return;
     busy = true;
-    try { await actions[d.do](); } catch (err) { toast(err.message, 'error'); } finally { busy = false; }
+    try { if (d.less) await less(cur.lines.find((l) => l.uid === d.less)); else await actions[d.do](); } catch (err) { toast(err.message, 'error'); } finally { busy = false; }
   });
   $('[data-q]').addEventListener('input', (e) => { ui.q = e.target.value.trim(); draw(); });
   $('[data-q]').value = ui.q;

@@ -1118,6 +1118,11 @@ body.net-bar-on:has(.pos-screen) .alert-stack { bottom: 60px; }
 .pos-bill header p { margin: 2px 0 0; }
 .pos-lines { flex: 1; min-height: 80px; overflow-y: auto; border-block: 1px solid var(--line); }
 .pos-line { display: grid; grid-template-columns: 38px 1fr auto; gap: 8px; width: 100%; padding: 9px 8px; border: 0; border-bottom: 1px solid var(--line-2); background: none; text-align: left; font-variant-numeric: tabular-nums; }
+.pos-row { display: flex; border-bottom: 1px solid var(--line-2); }
+.pos-row .pos-line { flex: 1; min-width: 0; border-bottom: 0; }
+.pos-less { flex: none; width: 42px; border: 0; border-left: 1px solid var(--line-2); background: none; color: var(--neg); cursor: pointer; }
+.pos-less:hover { background: color-mix(in srgb, var(--neg) 12%, transparent); }
+.pos-less .ico { width: 18px; height: 18px; }
 .pos-line .q { font-weight: 600; }
 .pos-line .n { min-width: 0; overflow-wrap: anywhere; }
 .pos-line .p { font-weight: 600; }
