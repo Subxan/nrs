@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { billTotal, billText, parseList } from '../public/js/posMath.js';
+import { escpos, toBits } from '../public/js/printer.js';
 
 const PORT = 3984;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-pos-'));
@@ -63,6 +64,18 @@ test('a pasted menu: spaces, Excel columns, semicolons, the currency; a line wit
   assert.deepEqual(parseList('Omlet 5\r\nPendir\t3,50\n\nSu 0,5 l 1\nTikə kabab; 9.5 ₼\nÇay - 1 AZN\n'), [['Omlet', 500], ['Pendir', 350], ['Su 0,5 l', 100], ['Tikə kabab', 950], ['Çay', 100]]
     .map(([name, price]) => ({ name, price })));
   assert.throws(() => parseList('Omlet 5\nKabab'), /2-ci sətir/);
+});
+
+test('the receipt as the printer takes it: strips of dots, then the cut; the helper only answers this site', async () => {
+  const white = [255, 255, 255, 255]; const black = [0, 0, 0, 255];
+  assert.deepEqual([...toBits(Uint8ClampedArray.from([...black, ...white, ...white, ...white, ...white, ...white, ...white, ...black].concat(...Array(8).fill(white))), 8)], [0x81, 0]);
+  const job = escpos(new Uint8Array(300).fill(7), 2); // 150 rows: 128 + 22
+  assert.deepEqual([...job.subarray(0, 10)], [0x1b, 0x40, 0x1d, 0x76, 0x30, 0, 2, 0, 128, 0]);
+  assert.deepEqual([...job.subarray(10 + 256, 10 + 256 + 8)], [0x1d, 0x76, 0x30, 0, 2, 0, 22, 0]);
+  assert.deepEqual([...job.subarray(-4)], [0x1d, 0x56, 0x42, 0]);
+  const helper = fs.readFileSync(new URL('../public/printer/nrs-cap.txt', import.meta.url), 'latin1');
+  assert.match(helper, /^<# :/); assert.equal(helper.split('__ORIGIN__').length, 2);
+  assert.ok(/^[\x00-\x7f]*$/.test(helper));
 });
 
 test('the menu: the twelve groups are there; managers change it, reception only reads', async () => {

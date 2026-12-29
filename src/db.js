@@ -108,7 +108,10 @@ if (!txCols.includes('created_by')) {
 }
 
 // hour_rate: price of one extra hour, in qəpik (10 ₼). checkout_time: when a nightly booking's last day ends.
-const DEFAULT_SETTINGS = { hotel_name: 'Otelim', currency: 'AZN', hour_rate: '1000', checkout_time: '12:00' };
+const DEFAULT_SETTINGS = { hotel_name: 'NRS Hotel', currency: 'AZN', hour_rate: '1000', checkout_time: '12:00' };
+
+// The name the program came with before the hotel's own.
+db.exec("DELETE FROM settings WHERE key = 'hotel_name' AND value = 'Otelim'");
 
 export function getSettings() {
   const rows = db.prepare('SELECT key, value FROM settings').all();

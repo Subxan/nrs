@@ -1,22 +1,32 @@
-// Slips for the receipt printer (Xprinter and the like, 80 or 58 mm paper): the bill and the kitchen order. Printed by
-// the browser through the printer's own Windows driver; Chrome started with --kiosk-printing prints without asking.
-import { esc, money, settings, personName, SHIFT_METHODS } from './ui.js';
+// Slips for the receipt printer (Xprinter and the like, 80 or 58 mm paper): the bill and the kitchen order. Straight to
+// the printer where this computer is set up for it (printer.js), otherwise through the browser's print window.
+import { esc, money, settings, personName, toast, SHIFT_METHODS } from './ui.js';
 import { lineSum, QTY } from './posMath.js';
+import { directPrinter, printDirect, NoHelper } from './printer.js';
 
-function print(html) {
+const paper = () => (settings.receipt_width === '58' ? 58 : 80);
+function put(html) {
   document.getElementById('slip')?.remove();
   const el = document.createElement('div');
   el.id = 'slip';
-  el.className = settings.receipt_width === '58' ? 'w58' : 'w80';
+  el.className = `w${paper()}`;
   el.innerHTML = html;
   document.body.append(el);
-  // The sheet is as long as the slip: the driver's own paper is a 297 mm sheet, which would feed out nearly empty.
-  // Never shorter than wide, or the browser would turn it sideways. 72 and 48 mm are what 80 and 58 mm printers can print on.
-  // Not a named @page: anything a browser extension adds to the page would then come out as an empty first sheet.
-  const width = settings.receipt_width === '58' ? 48 : 72;
-  const height = Math.max(width + 1, Math.ceil(el.getBoundingClientRect().height * 25.4 / 96) + 3);
+  return el;
+}
+
+async function print(html) {
+  const el = put(html);
+  if (directPrinter()) {
+    try { await printDirect(el, paper()); el.remove(); toast('Çek printerə göndərildi'); return; } catch (e) {
+      toast(e.message, 'error');
+      if (!(e instanceof NoHelper)) { el.remove(); return; } // the printer's own trouble: another window wouldn't help
+    }
+  }
+  // No page margins, only while a slip is printed. No paper size here: a driver that doesn't take it puts the slip in the
+  // middle of its long sheet. Not a named @page: anything a browser extension adds would come out as an empty first sheet.
   const page = document.createElement('style');
-  page.textContent = `@page { size: ${width}mm ${height}mm; margin: 0; }`;
+  page.textContent = '@page { margin: 0; }';
   el.append(page);
   document.body.classList.add('printing-slip');
   // Gone as soon as it is printed or the person goes on working: it must never stand in for another page's print.
@@ -25,17 +35,25 @@ function print(html) {
   ends.forEach((e) => window.addEventListener(e, done, true));
   window.print();
 }
+
+/** A short trial slip; throws when it can't be printed. */
+export async function printTrial(printer) {
+  const el = put(`<div class="s-title">${title()}</div><hr><div class="s-row"><span>Sınaq çeki</span><span>ə ğ ı ö ü ş ç ₼</span></div><hr>`);
+  try { await printDirect(el, paper(), printer); } finally { el.remove(); }
+}
+
+const title = () => esc(settings.hotel_name.toUpperCase());
 const plain = (c) => money(c).replace(/\s\S+$/, '');
 const when = (s) => `${s.slice(8, 10)}.${s.slice(5, 7)}.${s.slice(0, 4)} ${s.slice(11, 16)}`;
 const row = (label, v, cls = '') => `<div class="s-row ${cls}"><span>${esc(label)}</span><span>${v}</span></div>`;
 const head = (c, at, by) => `${row(`Tarix ${when(at)}`, c.id ? `Çek № ${c.id}` : '')}
-  ${by ? `<div>Ofisiant: ${esc(personName(by))}</div>` : ''}
+  ${by ? `<div>Növbədə: ${esc(personName(by))}</div>` : ''}
   <div>${c.room_number ? `Otaq № ${esc(c.room_number)}` : esc(c.place || 'Otaqsız satış')}</div>`;
 
 export function printBill(c, now, user) {
   const paid = c.status === 'closed' ? [...Object.entries(SHIFT_METHODS).map(([m, label]) => [label, c.paid?.[m]]), ['Otağa yazılıb', c.paid?.room]].filter(([, v]) => v) : [];
   const line = (name, qty, sum) => `<div class="s-line"><span>${name}</span><span>${qty}</span><span>${sum}</span></div>`;
-  print(`<div class="s-title">${esc(settings.hotel_name)}</div>
+  print(`<div class="s-title">${title()}</div>
     ${settings.receipt_phone ? `<div>Tel: ${esc(settings.receipt_phone)}</div>` : ''}
     ${head(c, c.closed_at || now, c.closed_by || user)}
     <hr>${line('Məhsul', 'Ədəd', 'Cəmi')}<hr>
@@ -45,8 +63,7 @@ export function printBill(c, now, user) {
     ${row('Ümumi məbləğ', money(c.total), 's-total')}
     ${c.unpaid ? row('Ödənməz', '') : paid.map(([l, v]) => row(l, plain(v))).join('')}
     ${paid.some(([l]) => l === 'Otağa yazılıb') ? '<div class="s-sign">Qonağın imzası</div>' : ''}
-    ${settings.receipt_note ? `<div class="s-note">${esc(settings.receipt_note)}</div>` : ''}
-    <div class="s-note">Bu, fiskal çek deyil</div>`);
+    ${settings.receipt_note ? `<div class="s-note">${esc(settings.receipt_note)}</div>` : ''}`);
 }
 
 export function printKitchen(c, lines, now, user) {

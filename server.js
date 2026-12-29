@@ -29,11 +29,13 @@ const TYPES = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.wasm': 'application/wasm',
+  '.txt': 'text/plain; charset=utf-8',
 };
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
 // Sent with every response: no framing (clickjacking), no type guessing, scripts only from this site.
+// localhost:9110: the receipt printer's helper on the reception computer (public/js/printer.js).
 // wasm-unsafe-eval: the document reader (public/js/ocr.js) is a WebAssembly program; it doesn't allow eval().
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -41,7 +43,7 @@ const SECURITY_HEADERS = {
   'Referrer-Policy': 'same-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   'Content-Security-Policy': `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; `
-    + "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
+    + "img-src 'self' data:; connect-src 'self' http://localhost:9110; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
 };
 
 // A change (anything but GET) must come from this site's own pages, not from a form or script on another
