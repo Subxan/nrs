@@ -542,58 +542,7 @@ export async function openStayDetails(stayId) {
   });
 }
 
-// ------------------------------------------------------------------ restaurant, expense, wage
-export function openRestaurant(stays = [], stayId = null) {
-  const active = stays.filter((s) => s.status !== 'void');
-  openModal({
-    title: 'Restoran satışı',
-    body: `
-      <form class="form">
-        <label class="field"><span>Kimə</span><select name="stay_id">
-          <option value="">Otaqsız (ayrıca satış)</option>
-          ${active.map((s) => `<option value="${s.id}" ${s.id === stayId ? 'selected' : ''}>${esc(s.room_number)} · ${esc(s.guest_name)}</option>`).join('')}
-        </select></label>
-        <div class="pay-head" data-when hidden><h4>Ödəniş</h4>
-          <div class="seg small" role="group" aria-label="Nə vaxt ödəyir">
-            <button type="button" class="on" aria-pressed="true" data-pay="now">İndi ödəyir</button>
-            <button type="button" aria-pressed="false" data-pay="later">Çıxışda ödəyəcək</button>
-          </div></div>
-        <div class="grid-2">
-          <label class="field"><span>Məbləğ</span>${moneyInput('amount', '', 'autofocus')}</label>
-          <label class="field" data-method><span>Ödəmə üsulu</span><select name="method">${options(SHIFT_METHODS, 'cash')}</select></label>
-        </div>
-        <label class="field"><span>Nə alınıb</span><input name="description" placeholder="məs. 2 çay, səhər yeməyi"></label>
-        <p class="pay-note" data-later-note hidden>Qonağın borcuna yazılacaq, pul çıxışda alınacaq.</p>
-        <div class="form-error" hidden></div>
-        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Qeyd et</button></footer>
-      </form>`,
-    onMount(el, close) {
-      const f = el.querySelector('form');
-      let later = false;
-      // Only a guest who is still in the hotel can pay at check-out.
-      const sync = () => {
-        const inHotel = active.find((s) => String(s.id) === f.stay_id.value)?.status === 'in';
-        if (!inHotel) later = false;
-        el.querySelector('[data-when]').hidden = !inHotel;
-        el.querySelector('[data-method]').hidden = later;
-        el.querySelector('[data-later-note]').hidden = !later;
-        el.querySelectorAll('[data-pay]').forEach((b) => { const on = (b.dataset.pay === 'later') === later; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
-      };
-      el.querySelectorAll('[data-pay]').forEach((b) => b.addEventListener('click', () => { later = b.dataset.pay === 'later'; sync(); }));
-      f.stay_id.addEventListener('change', sync);
-      sync();
-      handleForm(f, async (v) => {
-        const amount = cents(v.amount, 'Məbləğ');
-        if (!(amount > 0)) throw new Error('Sıfırdan böyük məbləğ daxil edin');
-        await post('/shift/restaurant', { ...v, amount, stay_id: v.stay_id ? Number(v.stay_id) : null, on_account: later });
-        close();
-        toast(`Restoran: ${money(amount)} ${later ? 'qonağın borcuna yazıldı' : 'qeyd edildi'}`);
-        changed();
-      }, { name: 'restaurant', title: 'Restoran satışı', main: 'amount' });
-    },
-  });
-}
-
+// ------------------------------------------------------------------ expense, wage
 export function openShiftExpense() {
   openModal({
     title: 'Xərc',

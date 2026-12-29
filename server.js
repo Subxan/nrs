@@ -82,9 +82,28 @@ async function assetVersion() {
   return hash.digest('hex').slice(0, 10);
 }
 
-/** A page with its own scripts, styles and images linked under the current version. */
+/** The scripts a page's module needs, itself included. */
+const graphs = new Map(); // version + module → its files
+async function modulesOf(entry, v) {
+  const key = `${v} ${entry}`;
+  if (!graphs.has(key)) {
+    const seen = new Set([entry]);
+    for (const f of seen) { // grows while it is walked
+      const text = await fs.readFile(path.join(PUBLIC, f), 'utf8');
+      for (const [, rel] of text.matchAll(/(?:\bfrom|^import) '(\.[^']+\.js)'/gm)) seen.add(path.posix.join(path.posix.dirname(f), rel));
+    }
+    graphs.clear();
+    graphs.set(key, [...seen]);
+  }
+  return graphs.get(key);
+}
+
+/** A page with its own scripts, styles and images linked under the current version. All its modules are asked for at once:
+ *  otherwise the browser finds them step by step, which takes seconds on a weak connection. */
 async function versionedIndex(html) {
   const v = await assetVersion();
+  const entry = /<script type="module" src="(\/js\/[\w/]+\.js)">/.exec(html)?.[1];
+  if (entry) html = html.replace('</head>', `${(await modulesOf(entry, v)).map((f) => `  <link rel="modulepreload" href="${f}">\n`).join('')}</head>`);
   return html.replace(/(\s(?:src|href)=")\/(js|css|img)\//g, `$1/v/${v}/$2/`);
 }
 

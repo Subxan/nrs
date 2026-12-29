@@ -23,6 +23,7 @@ const cellMoney = (c) => money(c).replace(/\s\S+$/, '');
 const place = (c) => (c.room_number ? `Otaq ${c.room_number}` : c.place || 'Otaqsız satış');
 const sum = (c) => billTotal(c);
 const live = (c) => c.lines.filter((l) => l.state !== 'void');
+const unsaved = (c) => !!c?.dirty && (c.rev > 0 || c.lines.length > 0);
 const paidOf = (c) => c.pay.cash + c.pay.card + c.pay.transfer;
 
 function keep() {
@@ -78,6 +79,19 @@ export async function posPage(el, ctx) {
     if (!fresh) cur = null; else if (fresh.rev !== cur.rev) { const { pay } = cur; open(fresh); cur.pay = pay; }
     keep();
   }
+  // "+Res" on the shift sheet: straight to that guest's bill. Once: the address is cleaned, so a refresh doesn't ask again.
+  const { stay_id, place: name } = ctx.query;
+  if (stay_id || name) {
+    history.replaceState(null, '', '#/pos');
+    const g = guests.find((x) => x.key === 'stay_id' && String(x.id) === stay_id);
+    if (unsaved(cur) && !(g && cur.stay_id === g.id)) toast(`Əvvəlcə bu hesabı bitirin: ${place(cur)}`, 'error');
+    else if (g && cur?.stay_id === g.id) { /* on the screen already */ } else {
+      cur = null; keep();
+      places(el, { checks, guests, shift });
+      if (g) billFor(g, checks); else if (name) begin({ place: name.slice(0, 40) }); else toast('Bu qonaq artıq oteldə deyil', 'error');
+      return;
+    }
+  }
   if (cur) saleScreen(el, { guests, shift }); else places(el, { checks, guests, shift });
 }
 const tabs = (on) => (can('finance') ? `<div class="seg" role="tablist">${[['', 'Satış', 'sale', can('shift')], ['?tab=menu', 'Menyu', 'menu', true], ['?tab=report', 'Hesabat', 'report', true]]
@@ -123,6 +137,16 @@ function printerForm() {
     } });
 }
 
+async function begin(at) {
+  const w = await askWaiter();
+  if (w) { start({ ...at, ...w }); keep(); redraw(); }
+}
+/** A guest's bill: the open one goes on, otherwise a new one. */
+function billFor(g, checks) {
+  const c = checks.open.find((x) => x[g.key] === g.id);
+  if (c) { open(c); keep(); redraw(); } else begin({ [g.key]: g.id, room_number: g.room_number, guest_name: g.guest_name, persons: g.persons || 1 });
+}
+
 // ------------------------------------------------------------------ the places
 function places(el, { checks, guests, shift }) {
   const ready = shift.open && shift.mine !== false;
@@ -155,14 +179,11 @@ function places(el, { checks, guests, shift }) {
       </section>
     </div>`;
   const go = () => { keep(); redraw(); };
-  const begin = async (at) => { const w = await askWaiter(); if (w) { start({ ...at, ...w }); go(); } };
   el.querySelector('[data-printer]').addEventListener('click', printerForm);
   el.querySelector('[data-walk]').addEventListener('click', () => begin({}));
   el.querySelectorAll('[data-guest]').forEach((b) => b.addEventListener('click', () => {
     const g = guests[b.dataset.guest];
-    // The room has an open bill already: go on with it.
-    const c = checks.open.find((x) => x[g.key] === g.id);
-    if (c) { open(c); go(); } else begin({ [g.key]: g.id, room_number: g.room_number, guest_name: g.guest_name, persons: g.persons || 1 });
+    billFor(g, checks);
   }));
   el.querySelector('[data-table]').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -316,7 +337,7 @@ function saleScreen(el, { guests }) {
     return q;
   }
   async function setQty(l, q) { l.qty = q; edited(); }
-  /** One less of it; the last one goes off the bill as "Sil" does (with a reason, if it was already written). */
+  /** One less of it; the last one goes off the bill, as "Sil" does. */
   async function less(l) { ui.line = l.uid; if (l.qty > 100) await setQty(l, l.qty - 100); else await actions.remove(); }
   const asks = (i) => i.open_price && !i.price; // a product with a price is sold at it; "Qiymət" can still change an open one
   function add(i) {
@@ -366,11 +387,8 @@ function saleScreen(el, { guests }) {
     },
     async remove() {
       const l = need(); if (!l) return;
-      if (l.at) {
-        const r = await askReason('Məhsulu sil', `${l.name} artıq hesaba yazılıb. Silinmə hesabatda görünəcək.`, ['Səhv yazılıb', 'Qonaq imtina etdi', 'Xarab oldu, atıldı']);
-        if (!r) return;
-        l.state = 'void'; l.reason = r;
-      } else cur.lines = cur.lines.filter((x) => x !== l);
+      // No question asked. What was saved already stays in the report: the server keeps a line that no longer comes as removed.
+      cur.lines = cur.lines.filter((x) => x !== l);
       ui.line = null; edited();
     },
     split() {
@@ -459,7 +477,13 @@ function saleScreen(el, { guests }) {
       const r = await askReason('Hesabı ləğv et', `${place(cur)} · ${money(sum(cur).total)}`, ['Səhv yazılıb', 'Qonaq imtina etdi', 'Sınaq']);
       if (r) { await save({ cancel: r }); done('Hesab ləğv edildi'); }
     },
-    async save() { const c = await save(); done(`Sifariş yazıldı: ${place(c)}, ${money(sum(c).total)}`); },
+    async save() {
+      // Everything was taken off a saved bill: it goes too, an empty one would hold up the guest's check-out.
+      if (cur.rev && !live(cur).length) {
+        const gone = await save({ cancel: 'məhsulların hamısı silindi' }).catch((e) => { if (e.code !== 'no_shift' && e.code !== 'not_on_duty') throw e; return null; });
+        if (gone) { done('Hesabda məhsul qalmadı, hesab ləğv edildi'); return; }
+      }
+      const c = await save(); done(`Sifariş yazıldı: ${place(c)}, ${money(sum(c).total)}`); },
     async room() {
       if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; }
       const rest = sum(cur).total - paidOf(cur);
@@ -474,7 +498,8 @@ function saleScreen(el, { guests }) {
       await finish();
     },
     async leave() {
-      if (cur.dirty && cur.lines.length) {
+      if (unsaved(cur)) {
+        if (!live(cur).length) { await actions.save(); return; }
         const ok = await confirmDialog('Sifariş hələ yazılmayıb. Yazılıb açıq hesablara əlavə edilsin?', { title: 'Yazılmamış sifariş', ok: 'Yaz və çıx', cancel: 'Hesaba qayıt', icon: 'receipt', tone: 'warn' });
         if (ok) await actions.save();
         return;

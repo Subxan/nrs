@@ -48,6 +48,8 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); display: flex; min-height: 100vh; }
+body.booting .sidebar nav, body.booting .user-box { visibility: hidden; } /* until the icons are there */
+.boot-note { padding: 28px; color: var(--ink-3); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 h1, h2, h3, h4 { margin: 0; letter-spacing: -.01em; }
@@ -1097,9 +1099,9 @@ body.offline-boot .sidebar { display: none; }
 .pos-screen > * { min-height: 0; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
 .pos-screen button { cursor: pointer; }
 .pos-screen button:disabled { cursor: default; }
-body:has(.pos-screen) .alert-stack { top: auto; bottom: 18px; }
+body.on-pos .alert-stack { top: auto; bottom: 18px; }
 body.net-bar-on .pos-screen { bottom: 44px; }
-body.net-bar-on:has(.pos-screen) .alert-stack { bottom: 60px; }
+body.net-bar-on.on-pos .alert-stack { bottom: 60px; }
 .pos-pay { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
 .pos-pay h4 { margin: 6px 0 0; }
 .pos-pay > * { flex: none; }

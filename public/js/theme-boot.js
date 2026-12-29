@@ -6,4 +6,14 @@ if (!window.structuredClone) window.structuredClone = function (x) { return x ==
   var t = localStorage.getItem('theme') || 'system';
   var dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  // A file that got stuck on a weak connection would leave the page waiting for good: say so and offer another try.
+  setTimeout(function () {
+    var note = document.getElementById('boot-note');
+    if (!note) return;
+    note.textContent = 'İnternet zəifdir, yüklənmə uzun çəkir. ';
+    var b = document.createElement('button');
+    b.className = 'btn small'; b.textContent = 'Yenidən yüklə';
+    b.onclick = function () { location.reload(); };
+    note.appendChild(b);
+  }, 15000);
 })();

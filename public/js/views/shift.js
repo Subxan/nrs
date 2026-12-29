@@ -8,7 +8,7 @@ import { saveXlsx } from '../xlsx.js';
 import { shiftSheet } from '../exports.js';
 import {
   openStayForm, openStayDetails, openStayPayment, openStayExtend, checkoutStay, voidStay, editStay,
-  openRestaurant, openShiftExpense, openWage, openShiftDialog, closeShiftDialog, takeoverDialog,
+  openShiftExpense, openWage, openShiftDialog, closeShiftDialog, takeoverDialog,
 } from '../stays.js';
 
 export async function shiftPage(el, ctx) {
@@ -381,13 +381,12 @@ function sheetView(el, data, rooms, { live }) {
       </div>
     </div>`;
 
-  // Everyone in the rooms on a 12-hour stay, those who came in an earlier shift too.
-  const inRooms = () => data.in_house || stays.filter((x) => x.status === 'in');
   const stayOf = (id) => stays.find((x) => x.id === Number(id));
   if (live) wireHandover(el, data, true, rate);
   const actions = {
     pay: (x) => openStayPayment(x),
-    res: (x) => openRestaurant([...stays.filter((s) => s.id === x.id), ...inRooms().filter((s) => s.id !== x.id)], x.id),
+    // The sales screen with this guest's bill. Somebody who has left pays at once: a sale without a room, under their name.
+    res: (x) => { location.hash = x.status === 'in' ? `#/pos?stay_id=${x.id}` : `#/pos?place=${encodeURIComponent(`${x.room_number} · ${x.guest_name}`.slice(0, 40))}`; },
     extend: (x) => openStayExtend(x, rate(x.room_id)),
     out: (x) => checkoutStay(x),
     edit: (x) => editStay(x),
@@ -400,7 +399,7 @@ function sheetView(el, data, rooms, { live }) {
     voidTransaction(t);
   }));
   el.querySelector('[data-new-stay]')?.addEventListener('click', () => openStayForm());
-  el.querySelector('[data-res]')?.addEventListener('click', () => openRestaurant(inRooms()));
+  el.querySelector('[data-res]')?.addEventListener('click', () => { location.hash = '#/pos'; });
   el.querySelector('[data-exp]')?.addEventListener('click', () => openShiftExpense());
   el.querySelector('[data-wage]')?.addEventListener('click', () => openWage());
   el.querySelector('[data-close-shift]')?.addEventListener('click', () => closeShiftDialog(s));

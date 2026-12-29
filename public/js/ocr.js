@@ -35,7 +35,11 @@ export async function readText(canvas, lang, mrz = false) {
   return (await w.recognize(canvas)).data.text;
 }
 
-/** Fetches the files ahead, one by one, so that the first guest doesn't wait and an outage doesn't matter. */
+/** Fetches the files ahead, one by one, so that the first guest doesn't wait and an outage doesn't matter. Not on an old
+ *  computer or a weak connection: 6 MB would hold up the program itself there. They come with the first photo then. */
 export async function prepareReader() {
-  for (const f of FILES) await (await fetch(`${DIR}/${f}`, { priority: 'low' })).arrayBuffer();
+  const c = navigator.connection || {};
+  if ((navigator.hardwareConcurrency || 2) < 4 || (navigator.deviceMemory || 8) < 4 || c.saveData || (c.effectiveType && c.effectiveType !== '4g') || (c.downlink && c.downlink < 5)) return;
+  const cache = await caches.open('reader'); // sw.js puts them there
+  for (const f of FILES) if (!(await cache.match(`${DIR}/${f}`))) await (await fetch(`${DIR}/${f}`, { priority: 'low' })).arrayBuffer();
 }

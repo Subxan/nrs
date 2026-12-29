@@ -124,6 +124,7 @@ async function render() {
     await page(view, ctx);
     if (id === renderId) addHeadTools();
     offlineShown = false;
+    document.body.classList.toggle('on-pos', !!view.querySelector('.pos-screen'));
   } catch (e) {
     if (id === renderId && e.network) { offlineShown = true; offlinePage(view); return; }
     if (id === renderId) view.innerHTML = `<div class="page"><div class="error-box">Səhifəni yükləmək alınmadı: ${esc(e.message)}</div></div>`;
@@ -187,7 +188,7 @@ async function start() {
   if (can('finance') && ['', '#', '#/'].includes(location.hash)) history.replaceState(null, '', '#/dashboard');
   render();
   startAlerts();
-  if (can('checkinout') || can('reservations.edit') || can('guests')) setTimeout(() => prepareReader().catch(() => {}), 8000);
+  if (can('checkinout') || can('reservations.edit') || can('guests')) setTimeout(() => prepareReader().catch(() => {}), 60000);
   drawBar();
   flush().catch(() => {}); // written without internet before a refresh
   const left = draftsFor(me.user?.id);
@@ -240,6 +241,7 @@ userMenu.addEventListener('click', (e) => { if (e.target.closest('.um-item')) se
 initTheme(document.getElementById('theme-switch'));
 enhanceDates();
 startIcons();
+document.body.classList.remove('booting');
 startPagers();
 // Drop-down menus on pages ("İxrac"): open on click, close on a choice, outside click or Esc.
 document.addEventListener('click', (e) => {
