@@ -6,7 +6,7 @@ import { esc, money, toCents, fromCents, can, session, settings, openModal, conf
   fmtShort, timeOf, today, isDate, nowStamp, personName, SHIFT_METHODS } from '../ui.js';
 import { icon } from '../icons.js';
 import { changed } from '../actions.js';
-import { billTotal, lineSum, parseList, QTY } from '../posMath.js';
+import { billTotal, lineSum, parseMenu, QTY } from '../posMath.js';
 import { printBill, printKitchen, printTrial } from '../slip.js';
 import { directPrinter, setDirectPrinter, helperPrinters, downloadHelper } from '../printer.js';
 
@@ -533,12 +533,16 @@ async function menuTab(el, ctx) {
     if (await confirmDialog(`${i.name} menyudan silinsin? Köhnə hesablarda qalacaq.`, { title: 'Məhsulu sil', ok: 'Sil', danger: true, icon: 'trash' })) run(() => del(`/pos/menu/items/${i.id}`), `${i.name} silindi`);
   }));
   el.querySelector('[data-paste]')?.addEventListener('click', () => openModal({ title: `Siyahı yapışdır · ${cat.name}`, icon: 'clip', subtitle: 'Hər sətirdə məhsulun adı və qiyməti. Excel-dən iki sütunu köçürmək olar.',
-    body: `<form class="form"><label class="field"><span>Siyahı *</span><textarea name="text" rows="10" required placeholder="Lülə kabab 6&#10;Tikə kabab 9,50"></textarea></label><p class="hint">Eyni adlı məhsul varsa, yalnız qiyməti dəyişir.</p><div class="form-error" hidden></div>
+    body: `<form class="form"><label class="field"><span>Siyahı *</span><textarea name="text" rows="10" required placeholder="Lülə kabab 6&#10;Tikə kabab 9,50"></textarea></label><p class="hint">Eyni adlı məhsul varsa, yalnız qiyməti dəyişir. Bütün menyunu bir dəfəyə yazmaq üçün hər kateqoriyadan əvvəl "# Kateqoriya adı" sətri qoyun.</p><label class="check"><input type="checkbox" name="replace"><span>Köhnə menyunu sil, yalnız bu siyahı qalsın</span></label><div class="form-error" hidden></div>
       <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Əlavə et</button></footer></form>`,
     onMount(m, close) {
       handleForm(m.querySelector('form'), async (v) => {
-        const r = await post('/pos/menu/bulk', { category_id: cat.id, items: parseList(v.text) });
-        close(); toast(`${r.added} məhsul əlavə edildi${r.changed ? `, ${r.changed} qiymət dəyişdi` : ''}`); changed();
+        const parts = parseMenu(v.text, cat.name);
+        if (!parts.length) throw new Error('Siyahıda məhsul yoxdur');
+        const replace = m.querySelector('[name=replace]').checked;
+        if (replace && !(await confirmDialog(`Menyudakı bütün məhsullar silinib yerinə bu siyahı (${parts.reduce((s, p) => s + p.items.length, 0)} məhsul) yazılsın? Köhnə hesablar dəyişmir.`, { title: 'Menyunu əvəz et', ok: 'Əvəz et', danger: true }))) return;
+        const r = await post('/pos/menu/bulk', { parts, replace });
+        close(); toast([`${r.added} məhsul əlavə edildi`, r.changed && `${r.changed} qiymət dəyişdi`, r.removed && `${r.removed} köhnə məhsul silindi`].filter(Boolean).join(', ')); changed();
       });
     } }));
 }

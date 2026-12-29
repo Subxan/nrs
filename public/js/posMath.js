@@ -22,3 +22,15 @@ export function parseList(text) {
     return { name: m[1].replace(/[\s;:|–-]+$/, ''), price: Math.round(Number(m[2].replace(',', '.')) * 100) };
   });
 }
+
+/** A whole menu: "# Kabablar" starts a category, its products follow. Products before the first one go to `first`. */
+export function parseMenu(text, first) {
+  const parts = [{ name: first, text: '' }];
+  for (const x of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const name = /^\s*#(.*)$/.exec(x)?.[1].trim();
+    if (name) parts.push({ name, text: '' }); else parts.at(-1).text += `${x}\n`;
+  }
+  return parts.map((p) => {
+    try { return { name: p.name, items: parseList(p.text) }; } catch (e) { throw new Error(`${p.name}: ${e.message}`); }
+  }).filter((p) => p.items.length);
+}

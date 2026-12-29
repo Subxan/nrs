@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { billTotal, billText, parseList } from '../public/js/posMath.js';
+import { billTotal, billText, parseList, parseMenu } from '../public/js/posMath.js';
 import { escpos, toBits } from '../public/js/printer.js';
 
 const PORT = 3984;
@@ -64,6 +64,9 @@ test('a pasted menu: spaces, Excel columns, semicolons, the currency; a line wit
   assert.deepEqual(parseList('Omlet 5\r\nPendir\t3,50\n\nSu 0,5 l 1\nTikə kabab; 9.5 ₼\nÇay - 1 AZN\n'), [['Omlet', 500], ['Pendir', 350], ['Su 0,5 l', 100], ['Tikə kabab', 950], ['Çay', 100]]
     .map(([name, price]) => ({ name, price })));
   assert.throws(() => parseList('Omlet 5\nKabab'), /2-ci sətir/);
+  assert.deepEqual(parseMenu('\uFEFFSu 1\r\n# Kabablar\r\nLülə\t10,00\r\n\r\n# Boş\r\n# İçkilər\r\nAraq (yerli) 0,5\t18,00\r\n', 'Sular'), [
+    { name: 'Sular', items: [{ name: 'Su', price: 100 }] }, { name: 'Kabablar', items: [{ name: 'Lülə', price: 1000 }] }, { name: 'İçkilər', items: [{ name: 'Araq (yerli) 0,5', price: 1800 }] }]);
+  assert.throws(() => parseMenu('# Kabablar\nLülə', 'Sular'), /Kabablar: 1-ci sətir/);
 });
 
 test('the receipt as the printer takes it: strips of dots, then the cut; the helper only answers this site', async () => {
@@ -217,4 +220,19 @@ test('voiding a stay takes its restaurant bills along', async () => {
   const c = ok(await send({ stay_id: s.id, lines: [line('Plov')] }));
   ok(await anna.post(`/stays/${s.id}/void`));
   assert.ok(!ok(await anna.get('/pos/checks')).open.some((x) => x.uid === c.uid));
+});
+
+// Last: it empties the menu the tests above sell from.
+test('a whole menu instead of the old one: categories by name, products not on the list go, bills keep theirs', async () => {
+  const before = ok(await boss.get('/pos/checks')).closed.length;
+  const parts = [{ name: 'kabablar', items: [{ name: 'Lülə', price: 1000 }, { name: 'Tikə', price: 1000 }] }, { name: 'Yeni bölmə', items: [{ name: 'Lülə', price: 1100 }] }];
+  assert.equal((await anna.post('/pos/menu/bulk', { parts, replace: true })).status, 403);
+  assert.equal((await boss.post('/pos/menu/bulk', { parts: [...parts, { name: 'Boş', items: [] }], replace: true })).status, 400);
+  assert.ok(ok(await boss.get('/pos/menu')).items.length > 3, 'a refused list changes nothing');
+  const r = ok(await boss.post('/pos/menu/bulk', { parts, replace: true }));
+  assert.deepEqual(r.items.map((i) => [r.categories.find((c) => c.id === i.category_id).name, i.name, i.price]), [['Kabablar', 'Lülə', 1000], ['Kabablar', 'Tikə', 1000], ['Yeni bölmə', 'Lülə', 1100]]);
+  assert.ok(r.removed > 0);
+  const again = ok(await boss.post('/pos/menu/bulk', { parts, replace: true }));
+  assert.deepEqual([again.added, again.changed, again.removed], [0, 0, 0]);
+  assert.equal(ok(await boss.get('/pos/checks')).closed.length, before);
 });

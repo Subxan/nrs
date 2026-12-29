@@ -175,18 +175,30 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
     }
     return menu();
   }));
-  // A pasted list: new products are added, the price of known ones is changed.
+  // A pasted list, for one category or for several (by name, made when missing): new products are added, the price of
+  // known ones is changed. `replace`: the list is the whole menu, products not on it go (old bills keep their lines).
   route('POST', '/api/pos/menu/bulk', 'finance', ({ body }) => tx(() => {
-    const c = category(body.category_id);
-    if (!Array.isArray(body.items) || !body.items.length || body.items.length > 500) throw new HttpError(400, 'Siyahı boşdur və ya çox uzundur');
-    const result = { added: 0, changed: 0 };
-    for (const x of body.items) {
-      const name = named(x?.name);
-      const price = priceOf(x.price);
-      const known = db.prepare('SELECT id, price FROM menu_items WHERE category_id = ? AND name = ?').get(c.id, name);
-      if (!known) { addItem(c.id, name, price); result.added++; } else if (known.price !== price) {
-        db.prepare('UPDATE menu_items SET price = ? WHERE id = ?').run(price, known.id); result.changed++;
+    const fold = (v) => v.toLocaleLowerCase('az');
+    const parts = body.parts ?? [{ category_id: body.category_id, items: body.items }];
+    if (!Array.isArray(parts) || !parts.length || parts.length > 100) throw new HttpError(400, 'Siyahı boşdur və ya çox uzundur');
+    const result = { added: 0, changed: 0, removed: 0 };
+    const listed = new Set();
+    for (const part of parts) {
+      if (!Array.isArray(part?.items) || !part.items.length || part.items.length > 500) throw new HttpError(400, 'Siyahı boşdur və ya çox uzundur');
+      const find = () => db.prepare('SELECT * FROM menu_categories ORDER BY sort, id').all().find((c) => fold(c.name) === fold(named(part.name)));
+      let c = part.category_id ? category(part.category_id) : find();
+      if (!c) { db.prepare('INSERT INTO menu_categories(name, sort) VALUES (?, ?)').run(named(part.name), last('menu_categories')); c = find(); }
+      for (const x of part.items) {
+        const name = named(x?.name);
+        const price = priceOf(x.price);
+        const known = db.prepare('SELECT id, price FROM menu_items WHERE category_id = ? AND name = ?').get(c.id, name);
+        if (!known) { listed.add(Number(addItem(c.id, name, price).lastInsertRowid)); result.added++; continue; }
+        listed.add(known.id);
+        if (known.price !== price) { db.prepare('UPDATE menu_items SET price = ? WHERE id = ?').run(price, known.id); result.changed++; }
       }
+    }
+    if (body.replace) {
+      for (const { id } of db.prepare('SELECT id FROM menu_items').all()) if (!listed.has(id)) { db.prepare('DELETE FROM menu_items WHERE id = ?').run(id); result.removed++; }
     }
     return { ...menu(), ...result };
   }));
