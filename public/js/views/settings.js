@@ -1,5 +1,5 @@
 import { get, put, post, del } from '../api.js';
-import { esc, money, toCents, fromCents, settings, can, openModal, confirmDialog, handleForm, toast, HK, currencySign, fmtStamp, personName } from '../ui.js';
+import { esc, money, toCents, fromCents, settings, can, openModal, confirmDialog, handleForm, toast, options, HK, currencySign, fmtStamp, personName } from '../ui.js';
 import { icon } from '../icons.js';
 import { changed } from '../actions.js';
 import { loadSettings } from '../app.js';
@@ -43,6 +43,10 @@ function hotelTab(el) {
           <label class="field"><span>Qalma müddəti (saat)</span><input name="stay_hours" type="number" min="1" max="72" value="${esc(settings.stay_hours || 12)}" required></label>
           <label class="field"><span>Rezervasiyada giriş saatı</span><input name="checkin_time" placeholder="14:00" maxlength="5" inputmode="numeric" value="${esc(settings.checkin_time || '14:00')}" title="Bu saata qədər bu gün gələn qonağın otağı təmizlənməyibsə, &quot;təmizlik gecikir&quot; xəbərdarlığı çıxır"></label>
           <label class="field"><span>Saatlıq uzatma qiyməti (${esc(currencySign())})</span><input name="hour_rate" inputmode="decimal" value="${Number(settings.hour_rate) > 0 ? fromCents(settings.hour_rate) : ''}"></label>
+        </div>
+        <div class="grid-2">
+          <label class="field"><span>Çek printerinin kağızı</span><select name="receipt_width">${options({ 80: '80 mm', 58: '58 mm' }, String(settings.receipt_width || 80))}</select></label>
+          <label class="field"><span>Restoran hesabının sonunda yazı</span><input name="receipt_note" maxlength="200" value="${esc(settings.receipt_note || '')}" placeholder="məs. Nuş olsun!"></label>
         </div>
         <label class="check"><input type="checkbox" name="blind_count" ${settings.blind_count !== '0' ? 'checked' : ''}>
           <span><strong>Kor sayım</strong><br><span class="muted">Növbə bağlananda resepşn kassada nə olmalı olduğunu görmür: əvvəl sayır, fərq sonra görünür.

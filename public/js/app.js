@@ -20,6 +20,7 @@ import { clearKept, flush } from './outbox.js';
 import { startIcons, icon } from './icons.js';
 import { dashboardPage } from './views/dashboard.js';
 import { guestsPage } from './views/guests.js';
+import { posPage } from './views/pos.js';
 
 // [path, page, menu item, permission needed ('any', one permission, or several joined with |)]
 const routes = [
@@ -27,6 +28,7 @@ const routes = [
   [/^\/$/, frontDesk, '/', 'reservations.view'],
   [/^\/shift$/, shiftPage, '/shift', 'shift|checkinout'],
   [/^\/shift\/(\d+)$/, shiftPage, '/shift', 'shift|checkinout|finance'],
+  [/^\/pos$/, posPage, '/pos', 'shift|finance'],
   [/^\/map$/, roomMap, '/map', 'any'],
   [/^\/housekeeping$/, housekeepingPage, '/housekeeping', 'housekeeping'],
   [/^\/reservations$/, reservationList, '/reservations', 'reservations.view'],

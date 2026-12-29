@@ -19,6 +19,8 @@ export function withClock(stamp, fn) {
   clock = stamp;
   try { return fn(); } finally { clock = null; }
 }
+/** Written without internet and sent later: it has already happened at the desk. */
+export const isLate = () => !!clock;
 /** For the created_at columns. Not the database's own clock: on Windows that one ignores the TZ setting. */
 export const writtenAt = () => (clock ? `${clock}:00` : `${nowStamp()}:${pad(new Date().getSeconds())}`);
 

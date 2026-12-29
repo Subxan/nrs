@@ -1,0 +1,207 @@
+// The restaurant's sales screen: menu, open bills, closing them with money or on the room, corrections and the report.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { billTotal, billText, parseList } from '../public/js/posMath.js';
+
+const PORT = 3984;
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-pos-'));
+const base = `http://127.0.0.1:${PORT}/api`;
+let server; let boss; let anna; let hk; let rooms; let menu;
+
+async function call(cookie, method, url, body, headers = {}) {
+  const r = await fetch(base + url, { method, body: body ? JSON.stringify(body) : undefined,
+    headers: { 'Content-Type': 'application/json', ...(cookie ? { cookie } : {}), ...headers } });
+  return { status: r.status, data: await r.json().catch(() => null), cookie: (r.headers.get('set-cookie') || '').split(';')[0] };
+}
+async function login(username) {
+  const { cookie } = await call(null, 'POST', '/auth/login', { username, password: 'staff-pass-1' });
+  return { get: (u) => call(cookie, 'GET', u), post: (u, b = {}, h) => call(cookie, 'POST', u, b, h), put: (u, b) => call(cookie, 'PUT', u, b), del: (u) => call(cookie, 'DELETE', u) };
+}
+const ok = (r) => { assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
+const id = () => crypto.randomBytes(16).toString('hex');
+const pad = (n) => String(n).padStart(2, '0');
+const stamp = (ms = 0) => { const x = new Date(Date.now() + ms); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())} ${pad(x.getHours())}:${pad(x.getMinutes())}`; };
+const day = (n = 0) => stamp(n * 864e5).slice(0, 10);
+const product = (name) => menu.items.find((i) => i.name === name);
+const line = (name, qty = 100, extra = {}) => ({ uid: id(), item_id: product(name).id, price: product(name).price, qty, state: 'ok', ...extra });
+const send = (body, who = anna, h) => who.post('/pos/checks', { rev: 0, uid: id(), persons: 1, ...body }, h);
+const again = (c, more, who = anna) => who.post('/pos/checks', { ...c, ...more });
+const summary = async () => ok(await boss.get('/shift/current')).summary;
+const stay = async (i, name, extra) => ok(await anna.post('/stays', { room_id: rooms[i].id, guest_name: name, price: 3000, ...extra }));
+
+before(async () => {
+  server = spawn(process.execPath, ['server.js'], { stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, PORT, DB_PATH: path.join(dir, 'd.db'), INITIAL_USERS: 'boss', INITIAL_PASSWORD: 'staff-pass-1' } });
+  await new Promise((resolve) => server.stdout.on('data', (d) => String(d).includes('running') && resolve()));
+  boss = await login('boss');
+  const groups = (await boss.get('/groups')).data;
+  for (const [username, group] of [['anna', 'Resepşn'], ['hk', 'Təmizlik xidməti']]) {
+    ok(await boss.post('/users', { username, password: 'staff-pass-1', group_id: groups.find((g) => g.name === group).id }));
+  }
+  anna = await login('anna'); hk = await login('hk');
+  rooms = (await boss.get('/rooms')).data;
+  menu = ok(await boss.post('/pos/menu/sample'));
+});
+after(async () => {
+  if (server.exitCode === null) { server.kill(); await new Promise((r) => server.once('exit', r)); }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('the arithmetic: parts of a portion, treats, percent and sum discounts', () => {
+  const lines = [{ name: 'Kabab', price: 650, qty: 150, state: 'ok' }, { name: 'Çay', price: 100, qty: 100, state: 'ok' }, { name: 'Su', price: 100, qty: 200, state: 'treat' }];
+  assert.deepEqual(billTotal({ lines, discount_pct: 10 }), { gross: 1075, discount: 108, total: 967 });
+  assert.deepEqual(billTotal({ lines, discount_sum: 5000 }), { gross: 1075, discount: 1075, total: 0 });
+  assert.equal(billText(lines), '1,5 × Kabab, Çay');
+});
+
+test('a pasted menu: spaces, Excel columns, semicolons, the currency; a line without a price is refused', () => {
+  assert.deepEqual(parseList('Omlet 5\r\nPendir\t3,50\n\nSu 0,5 l 1\nTikə kabab; 9.5 ₼\nÇay - 1 AZN\n'), [['Omlet', 500], ['Pendir', 350], ['Su 0,5 l', 100], ['Tikə kabab', 950], ['Çay', 100]]
+    .map(([name, price]) => ({ name, price })));
+  assert.throws(() => parseList('Omlet 5\nKabab'), /2-ci sətir/);
+});
+
+test('the menu: the twelve groups are there; managers change it, reception only reads', async () => {
+  assert.equal(menu.categories.length, 12);
+  assert.equal((await anna.post('/pos/menu/items', { category_id: menu.categories[0].id, name: 'X', price: 100 })).status, 403);
+  assert.equal((await hk.get('/pos/menu')).status, 403);
+  assert.equal(ok(await anna.get('/pos/menu')).items.length, menu.items.length);
+  const cat = ok(await boss.post('/pos/menu/categories', { name: 'Desert' })).categories.at(-1);
+  const r = ok(await boss.post('/pos/menu/bulk', { category_id: cat.id, items: [{ name: 'Paxlava', price: 300 }, { name: 'Şəkərbura', price: 200 }] }));
+  assert.equal(r.added, 2);
+  const r2 = ok(await boss.post('/pos/menu/bulk', { category_id: cat.id, items: [{ name: 'Paxlava', price: 350 }, { name: 'Şəkərbura', price: 200 }] }));
+  assert.deepEqual([r2.added, r2.changed], [0, 1]);
+  const mine = (m) => m.items.filter((i) => i.category_id === cat.id);
+  assert.deepEqual(mine(ok(await boss.post('/pos/menu/up', { kind: 'item', id: mine(r2)[1].id }))).map((i) => i.name), ['Şəkərbura', 'Paxlava']);
+  assert.equal(ok(await boss.post('/pos/menu/up', { kind: 'category', id: cat.id })).categories.at(-2).name, 'Desert');
+  assert.equal((await boss.del(`/pos/menu/categories/${cat.id}`)).status, 400, 'not empty');
+  for (const i of mine(r2)) ok(await boss.del(`/pos/menu/items/${i.id}`));
+  ok(await boss.del(`/pos/menu/categories/${cat.id}`));
+  menu = ok(await boss.post('/pos/menu/items', { category_id: menu.categories[8].id, name: 'Mətbəx xüsusi', price: 0, open_price: true }));
+});
+
+test('no shift, no money; an order can still be opened, and it is closed once the shift is open', async () => {
+  const c = ok(await send({ place: 'Masa 1', lines: [line('Lülə kabab', 150)] }));
+  assert.equal(c.total, 900);
+  assert.equal((await again(c, { close: { total: 900, cash: 900 } })).data.code, 'no_shift');
+  ok(await anna.post('/shift/open', { opening_cash: 0 }));
+  const done = ok(await again(c, { close: { total: 900, cash: 400, pos: 500 } }));
+  assert.deepEqual([done.status, done.paid.cash, done.paid.card], ['closed', 400, 500]);
+  const s = await summary();
+  assert.deepEqual([s.restaurant, s.restaurant_by.cash, s.restaurant_by.card], [900, 400, 500]);
+  const row = ok(await anna.get('/shift/current')).restaurant[0];
+  assert.equal(row.description, 'Masa 1 · 1,5 × Lülə kabab');
+  assert.equal((await anna.post(`/transactions/${row.id}/void`)).data.code, 'pos_check', 'only through its bill');
+  assert.equal((await again(done, { close: null })).data.code, 'check_closed');
+});
+
+test('money must match the bill', async () => {
+  const c = ok(await send({ lines: [line('Plov')] }));
+  assert.equal((await again(c, { close: { total: 800, cash: 800 } })).data.code, 'check_changed');
+  assert.equal((await again(c, { close: { total: 900, cash: 800 } })).status, 400);
+  assert.equal((await again(c, { close: { total: 900, cash: 1000 } })).status, 400);
+  assert.equal((await again(c, { close: { total: 900, to_room: true } })).status, 400, 'no room to write it on');
+  ok(await again(c, { cancel: 'səhv masa' }));
+});
+
+test('on the room: the guest owes it, cannot leave with an open bill, and pays at check-out', async () => {
+  const s = await stay(0, 'Restoran Qonağı', { cash: 3000 });
+  const c = ok(await send({ stay_id: s.id, lines: [line('Tikə kabab'), line('Çay (stəkan)', 200)] }));
+  assert.equal(c.room_number, rooms[0].number);
+  assert.equal((await anna.post(`/stays/${s.id}/checkout`)).data.code, 'open_check');
+  const before = await summary();
+  const done = ok(await again(c, { close: { total: 1100, cash: 100, to_room: true } }));
+  assert.deepEqual([done.paid.cash, done.paid.room], [100, 1000]);
+  const d = ok(await anna.get(`/stays/${s.id}`));
+  assert.deepEqual([d.due, d.res_due, d.restaurant], [1000, 1000, 1100]);
+  assert.equal((await summary()).restaurant - before.restaurant, 100);
+  ok(await anna.post(`/stays/${s.id}/checkout`, { pos: 1000 }));
+  assert.equal((await summary()).restaurant - before.restaurant, 1100);
+  assert.equal((await anna.post(`/pos/checks/${c.uid}/reopen`)).status, 400, 'already paid by the guest');
+});
+
+test('a guest with a reservation: the bill goes on their account', async () => {
+  const r = ok(await boss.post('/reservations', { room_id: rooms[1].id, guest_name: 'Bronlu', check_in: day(), check_out: day(1), rate: 5000 }));
+  ok(await boss.post(`/reservations/${r.id}/checkin`, {}));
+  const due = ok(await boss.get(`/reservations/${r.id}`)).due;
+  const c = ok(await send({ reservation_id: r.id, lines: [line('Plov', 200)] }));
+  assert.equal((await boss.post(`/reservations/${r.id}/checkout`, {})).data.code, 'open_check');
+  ok(await again(c, { close: { total: 1800, to_room: true } }));
+  assert.equal(ok(await boss.get(`/reservations/${r.id}`)).due, due + 1800);
+  const o = ok(await anna.post(`/pos/checks/${c.uid}/reopen`));
+  assert.equal(ok(await boss.get(`/reservations/${r.id}`)).due, due);
+  ok(await again(o, { cancel: 'sınaq' }));
+});
+
+test('two computers cannot overwrite each other, and what was saved leaves a trace', async () => {
+  const c = ok(await send({ place: 'Masa 2', lines: [line('Plov', 300), line('Zeytun'), line('Çərəz')] }));
+  const c2 = ok(await again(c, { note: 'tələsir' }));
+  assert.equal((await again(c, { note: 'köhnə' })).data.code, 'check_changed');
+  const [plov, zeytun, cerez] = c2.lines;
+  assert.equal((await again(c2, { lines: [plov, { ...zeytun, state: 'void' }, cerez] })).status, 400, 'why?');
+  const c3 = ok(await again(c2, { lines: [{ ...plov, qty: 100 }, { ...zeytun, state: 'void', reason: 'qonaq imtina etdi' }] }));
+  assert.equal(c3.total, 900);
+  assert.deepEqual(c3.lines.filter((l) => l.state === 'void').map((l) => [l.name, l.qty, l.reason]).sort(),
+    [['Plov', 200, 'miqdar azaldıldı'], ['Zeytun', 100, 'qonaq imtina etdi'], ['Çərəz', 100, 'silindi']].sort());
+  const back = ok(await again(c3, { lines: c3.lines.map((l) => ({ ...l, state: 'ok' })) }));
+  assert.equal(back.total, 900, 'a removed line does not come back');
+  ok(await again(back, { close: { total: 900, unpaid: true, reason: 'işçi yeməyi' } }));
+});
+
+test('prices: the menu decides, a manager may change one, open-price products are typed', async () => {
+  const cheap = line('Plov', 100, { price: 100 });
+  assert.equal((await send({ lines: [cheap] })).data.code, 'price');
+  const c = ok(await send({ lines: [cheap, line('Mətbəx xüsusi', 100, { price: 1234 })] }, boss));
+  assert.equal(c.total, 1334);
+  ok(await again(c, { close: { total: 1334, transfer: 1334 } }));
+});
+
+test('a bill can be split and a closed one opened again', async () => {
+  const c = ok(await send({ place: 'Masa 3', lines: [line('Plov', 200), line('Çay (stəkan)')] }));
+  assert.equal((await anna.post(`/pos/checks/${c.uid}/split`, { rev: c.rev, new_uid: id(), lines: c.lines.map(({ uid, qty }) => ({ uid, qty })) })).status, 400);
+  const { from, to } = ok(await anna.post(`/pos/checks/${c.uid}/split`, { rev: c.rev, new_uid: id(), lines: [{ uid: c.lines[0].uid, qty: 100 }, { uid: c.lines[1].uid, qty: 100 }] }));
+  assert.deepEqual([from.total, to.total, to.place], [900, 1000, 'Masa 3']);
+  const before = (await summary()).restaurant;
+  const done = ok(await again(to, { close: { total: 1000, cash: 1000 } }));
+  assert.equal((await summary()).restaurant, before + 1000);
+  const open = ok(await anna.post(`/pos/checks/${done.uid}/reopen`));
+  assert.equal(open.status, 'open');
+  assert.equal((await summary()).restaurant, before);
+  ok(await again(open, { discount_pct: 50, close: { total: 500, cash: 500 } }));
+  ok(await again(from, { lines: from.lines.map((l) => ({ ...l, state: 'treat', reason: 'ad günü' })), close: { total: 0 } }));
+});
+
+test('written without internet: arrives with its time, twice is once, the price of that moment stays', async () => {
+  ok(await boss.put(`/pos/menu/items/${product('Su 0,5 l').id}`, { price: 150 }));
+  const body = { uid: id(), rev: 0, place: 'Masa 9', lines: [line('Su 0,5 l')], close: { total: 100, cash: 100 } };
+  const h = { 'X-Happened-At': stamp(), 'Idempotency-Key': id() };
+  const a = ok(await anna.post('/pos/checks', body, h));
+  assert.equal(ok(await anna.post('/pos/checks', body, h)).id, a.id);
+  assert.equal(a.total, 100);
+  assert.equal((await anna.post('/pos/checks', { ...body, uid: id() }, { 'X-Happened-At': stamp(-3 * 3600e3) })).data.code, 'old_shift');
+});
+
+test('the report agrees with the shift and shows treats, removals, discounts and the house bills', async () => {
+  assert.equal((await anna.get(`/pos/report?from=${day()}&to=${day()}`)).status, 403);
+  const r = ok(await boss.get(`/pos/report?from=${day()}&to=${day()}`));
+  assert.equal(r.total, (await summary()).restaurant);
+  assert.equal(r.gross - r.discount, r.total);
+  assert.equal(r.items.reduce((a, x) => a + x.sum, 0), r.gross);
+  assert.deepEqual(r.unpaid.map((x) => [x.reason, x.sum]), [['işçi yeməyi', 900]]);
+  assert.equal(r.discounts[0].sum, 500);
+  assert.ok(r.lines.some((l) => l.state === 'treat' && l.reason === 'ad günü'));
+  assert.ok(r.lines.some((l) => l.menu_price === 900 && l.price === 100), 'a changed price is listed');
+  const rep = ok(await boss.get(`/reports/summary?from=${day()}&to=${day()}`));
+  assert.equal(rep.revenue.byCategory.Restoran, r.total);
+});
+
+test('voiding a stay takes its restaurant bills along', async () => {
+  const s = await stay(2, 'Səhv Giriş');
+  const c = ok(await send({ stay_id: s.id, lines: [line('Plov')] }));
+  ok(await anna.post(`/stays/${s.id}/void`));
+  assert.ok(!ok(await anna.get('/pos/checks')).open.some((x) => x.uid === c.uid));
+});

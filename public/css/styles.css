@@ -1082,3 +1082,89 @@ body.offline-boot .sidebar { display: none; }
 .file-what { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .file-what select { padding: 2px 6px; font-size: 12px; width: auto; min-height: 0; height: 26px; }
 .files-card [data-card-type], .files-card [data-card-note] { width: auto; }
+
+/* ---- Restoran: the places, the sales screen, the menu editor */
+.pos-places { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.pos-place { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-height: 68px; padding: 12px; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); cursor: pointer; min-width: 0; }
+.pos-place:hover { border-color: var(--accent); }
+.pos-place strong { font-size: 16px; display: inline-flex; align-items: center; gap: 6px; }
+.pos-place span { color: var(--ink-2); font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pos-place.open { border-color: var(--dirty); }
+.pos-place b { margin-top: auto; }
+.pos-table { display: flex; gap: 8px; margin-top: 12px; max-width: 420px; }
+.pos-table input { flex: 1; min-width: 0; }
+.pos-screen { position: fixed; inset: 0; z-index: 40; display: grid; grid-template-columns: 210px minmax(300px, 1fr) minmax(340px, 1.35fr); gap: 12px; padding: 12px; background: var(--bg); }
+.pos-screen > * { min-height: 0; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
+.pos-screen button { cursor: pointer; }
+.pos-screen button:disabled { cursor: default; }
+body:has(.pos-screen) .alert-stack { top: auto; bottom: 18px; }
+body.net-bar-on .pos-screen { bottom: 44px; }
+body.net-bar-on:has(.pos-screen) .alert-stack { bottom: 60px; }
+.pos-pay { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+.pos-pay h4 { margin: 6px 0 0; }
+.pos-pay > * { flex: none; }
+.pos-display { padding: 8px 12px; border-radius: 8px; background: var(--bg); text-align: right; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pos-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.pos-keys.four { grid-template-columns: repeat(4, 1fr); }
+.pos-keys button { min-height: 42px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 16px; font-weight: 600; }
+.pos-keys.four button { font-size: 13px; }
+.pos-keys button.q { color: var(--accent); }
+.pos-keys button:hover, .pos-cats button:hover, .pos-items button:hover { border-color: var(--accent); }
+.pos-keys button.on, .pos-cats button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.pos-two { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.pos-m { justify-content: flex-start; min-height: 44px; }
+.pos-bill { display: flex; flex-direction: column; gap: 10px; }
+.pos-bill header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.pos-bill header p { margin: 2px 0 0; }
+.pos-lines { flex: 1; min-height: 80px; overflow-y: auto; border-block: 1px solid var(--line); }
+.pos-line { display: grid; grid-template-columns: 38px 1fr auto; gap: 8px; width: 100%; padding: 9px 8px; border: 0; border-bottom: 1px solid var(--line-2); background: none; text-align: left; font-variant-numeric: tabular-nums; }
+.pos-line .q { font-weight: 600; }
+.pos-line .n { min-width: 0; overflow-wrap: anywhere; }
+.pos-line .p { font-weight: 600; }
+.pos-line em { display: block; font-style: normal; font-size: 12px; color: var(--ink-3); }
+.pos-line .ico { width: 13px; height: 13px; color: var(--pos); }
+.pos-line.on { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.pos-line.void { text-decoration: line-through; color: var(--ink-3); }
+.pos-sums > div { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px; font-variant-numeric: tabular-nums; }
+.pos-sums .total { font-size: 22px; font-weight: 700; }
+.pos-sums .icon-btn { margin-left: 4px; }
+.pos-acts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.pos-acts .btn { padding-inline: 4px; min-height: 34px; }
+.pos-bill footer { display: flex; gap: 8px; }
+.pos-bill footer .btn { flex: 1; min-height: 46px; padding-inline: 6px; }
+.pos-bill footer .ready { background: var(--pos); border-color: var(--pos); color: #fff; }
+.pos-menu { display: flex; flex-direction: column; gap: 10px; }
+.pos-cats, .pos-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; }
+.pos-cats button { min-height: 50px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 13px; font-weight: 600; }
+.pos-items { flex: 1; min-height: 0; overflow-y: auto; align-content: start; border-top: 1px solid var(--line); padding-top: 10px; }
+.pos-items button { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; min-height: 68px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); text-align: left; font-size: 13px; }
+.pos-items b { font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.pos-hint { grid-column: 1 / -1; padding: 14px 8px; margin: 0; }
+.pos-splitq { width: 70px; text-align: right; }
+.pos-menu-edit { display: grid; grid-template-columns: 280px 1fr; gap: 16px; align-items: start; }
+.pos-menu-edit li.on { background: var(--hover); }
+@media (max-width: 1000px) {
+  .pos-screen { position: static; grid-template-columns: 1fr; }
+  .pos-menu { order: -1; } .pos-items { max-height: 45vh; }
+  .pos-menu-edit { grid-template-columns: 1fr; }
+}
+
+/* ---- slips for the receipt printer: only the slip is printed, as wide as the paper */
+#slip { display: none; }
+@media print {
+  /* What browser extensions add beside the body too. */
+  html:has(body.printing-slip) > *:not(head, body), body.printing-slip > *:not(#slip) { display: none !important; }
+  html, body.printing-slip { min-height: 0; }
+  body.printing-slip { display: block; padding: 0 !important; }
+  body.printing-slip #slip { display: block; padding: 2mm 3mm 8mm; color: #000; background: #fff; font: 12px/1.35 Arial, sans-serif; }
+  #slip.w80 { width: 76mm; } #slip.w58 { width: 52mm; padding-inline: 2mm; font-size: 11px; }
+  #slip hr { border: 0; border-top: 1px dashed #000; margin: 5px 0; }
+  .s-title { text-align: center; font-size: 16px; font-weight: 700; }
+  .s-sub, .s-note { text-align: center; } .s-note { margin-top: 6px; }
+  .s-row { display: flex; justify-content: space-between; gap: 8px; }
+  .s-row span:last-child { white-space: nowrap; }
+  .s-item { font-weight: 600; }
+  .s-total { font-size: 16px; font-weight: 700; }
+  .s-dish { font-size: 16px; font-weight: 700; margin: 4px 0; } .s-dish em { display: block; font-size: 13px; }
+  .s-sign { margin-top: 26px; border-top: 1px solid #000; text-align: center; }
+}

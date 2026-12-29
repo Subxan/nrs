@@ -8,12 +8,13 @@
 import { net, checkNet } from './net.js';
 import { api, sendOnce, noAnswer } from './api.js';
 import { can, session, nowStamp, today } from './ui.js';
+import { billTotal, billText } from './posMath.js';
 
-const KEEP = ['/auth/me', '/settings', '/staff/names', '/staff', '/rooms', '/map', '/shift/current', '/stays/active', '/availability/blocks'];
+const KEEP = ['/auth/me', '/settings', '/staff/names', '/staff', '/rooms', '/map', '/shift/current', '/stays/active', '/availability/blocks', '/pos/menu', '/pos/checks'];
 const KEPT = 'kept:';
 const MAX_AGE = 24 * 3600 * 1000;
 const BOX = 'outbox';
-const QUEUE = /^\/(stays(\/-?\d+\/(pay|extend|checkout))?|shift\/(restaurant|expense|wage)|reservations)$/;
+const QUEUE = /^\/(stays(\/-?\d+\/(pay|extend|checkout))?|shift\/(restaurant|expense|wage)|reservations|pos\/checks)$/;
 const PRIVATE = new Set(['phone', 'id_document', 'fin', 'email']);
 
 const read = (k, or) => { try { return JSON.parse(localStorage.getItem(k)) ?? or; } catch { return or; } };
@@ -42,7 +43,7 @@ export function lastRooms() {
 /** Fresh copies of what the shift page and its forms need, in case the connection drops next. */
 export async function refreshKept() {
   if (!can('checkinout') || net.down) return;
-  await Promise.all(['/map', '/shift/current', '/rooms', '/staff', ...(can('reservations.view') ? ['/availability/blocks'] : [])].map((p) => get(p).catch(() => {})));
+  await Promise.all(['/map', '/shift/current', '/rooms', '/staff', ...(can('reservations.view') ? ['/availability/blocks'] : []), ...(can('shift') ? ['/pos/menu', '/pos/checks'] : [])].map((p) => get(p).catch(() => {})));
 }
 
 /** GET. For the pages in KEEP: the last answer, with the waiting entries added, when the server can't be reached. */
@@ -197,7 +198,7 @@ async function send() {
         for (const k of PRIVATE) delete x.body[k];
         if (x.tmp) b.ids[x.tmp] = saved.id;
         // Shown on the kept pages until these are newer than the entry itself.
-        const oldest = Math.min(...['/map', '/shift/current', '/stays/active', '/availability/blocks'].map((p) => kept(p)?.at ?? Infinity));
+        const oldest = Math.min(...['/map', '/shift/current', '/stays/active', '/availability/blocks', '/pos/checks'].map((p) => kept(p)?.at ?? Infinity));
         b.items = b.items.filter((y) => waiting(y) || y.sentAt > oldest);
         b.ids = Object.fromEntries(Object.entries(b.ids).slice(-200));
       });
@@ -362,11 +363,37 @@ function onMap(d, i, ids) {
     check_in: s.started_at.slice(0, 10), check_out: s.due_at.slice(0, 10), overdue: s.due_at <= nowStamp() };
 }
 
+/** A closed restaurant bill, as the restaurant entries the shift page already knows how to add. */
+function asOrders(i) {
+  if (i.path !== '/pos/checks') return [i];
+  const { close, stay_id, lines, label } = i.body;
+  if (!close || close.unpaid) return [];
+  const paid = [['cash', close.cash], ['card', close.pos], ['transfer', close.transfer]].filter(([, a]) => a);
+  const rest = close.total - paid.reduce((a, [, x]) => a + x, 0);
+  const text = billText(lines);
+  const entry = (n, body) => ({ ...i, key: `${n}${i.key}`, path: '/shift/restaurant', body: { stay_id, description: stay_id ? text : [label, text].filter(Boolean).join(' · '), ...body } });
+  return [...paid.map(([method, amount], n) => entry(n + 1, { method, amount })), ...(rest > 0 && stay_id ? [entry(9, { amount: rest, on_account: true })] : [])];
+}
+/** Bills written, changed and closed meanwhile, on the restaurant's page. */
+function onChecks(d, i) {
+  if (i.path !== '/pos/checks') return;
+  const { close, cancel, label, ...b } = i.body;
+  const old = d.open.find((c) => c.uid === b.uid);
+  d.open = d.open.filter((c) => c !== old);
+  if (cancel !== undefined) return;
+  const c = { id: null, opened_at: i.at, opened_by: i.who, guest_name: '', room_number: /^Otaq (.+)$/.exec(label)?.[1] ?? null, ...old, ...b, ...billTotal(b), rev: b.rev + 1, pending: waiting(i),
+    lines: b.lines.map((l) => ({ at: i.at, ...l })), paid: { cash: 0, card: 0, transfer: 0, room: 0 } };
+  if (!close) { c.status = 'open'; d.open.push(c); return; }
+  const paid = { cash: close.cash || 0, card: close.pos || 0, transfer: close.transfer || 0 };
+  Object.assign(c, { status: 'closed', closed_at: i.at, closed_by: i.who, unpaid: close.unpaid ? 1 : 0, paid: { ...paid, room: close.unpaid ? 0 : close.total - total(paid) } });
+  d.closed.unshift(c);
+}
+
 function overlay(key, { at, data }) {
   const d = structuredClone(data);
   const box = load();
-  const apply = { '/map': onMap, '/stays/active': (x, i, ids) => onStays(x.stays, i, ids), '/shift/current': (x, i, ids) => { if (x.open && x.mine !== false) onSheet(x, i, ids); } }[key];
-  if (apply) for (const i of box.items) if (i.user === uid() && !i.error && (waiting(i) || i.sentAt > at)) apply(d, i, box.ids);
+  const apply = { '/pos/checks': onChecks, '/map': onMap, '/stays/active': (x, i, ids) => onStays(x.stays, i, ids), '/shift/current': (x, i, ids) => { if (x.open && x.mine !== false) onSheet(x, i, ids); } }[key];
+  if (apply) for (const i of box.items) if (i.user === uid() && !i.error && (waiting(i) || i.sentAt > at)) for (const x of key === '/pos/checks' ? [i] : asOrders(i)) apply(d, x, box.ids);
   if (key === '/stays/active') d.now = nowStamp();
   return d;
 }

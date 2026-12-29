@@ -1,7 +1,7 @@
 import { db, tx, getSettings, setSetting } from './db.js';
 import {
   HttpError, today, nowStamp, addDays, nightsBetween,
-  str, int, date, oneOf, foldText, limited, withClock, writtenAt, isStamp, phoneNo, finNo } from './util.js';
+  str, int, date, oneOf, foldText, limited, withClock, writtenAt, isLate, isStamp, phoneNo, finNo } from './util.js';
 import {
   authEnabled, checkLogin, createSession, currentUser, destroySession, sessionCookie,
   clientKey, accountKey, assertNotLocked, recordFailure, clearFailures,
@@ -15,7 +15,8 @@ import { registerFileRoutes, filesOfReservation, RawFile, MAX_FILE } from './fil
 import { registerPhoneRoutes, handlePhone } from './phone.js';
 import { registerBackupRoutes, Download } from './backup.js';
 import { replay, remember } from './idempotency.js';
-import { registerShiftRoutes, currentShiftId, openShift, activeStays, roomOccupant, addHours, hourRate, assertOnDuty, ROOM } from './shifts.js';
+import { registerPosRoutes, openBillOf } from './pos.js';
+import { registerShiftRoutes, orderPaid, currentShiftId, openShift, activeStays, roomOccupant, addHours, hourRate, assertOnDuty, ROOM } from './shifts.js';
 
 // ---------------------------------------------------------------- router
 // Patterns like '/api/rooms/:id' are matched segment by segment. Each route names the permission it needs:
@@ -41,19 +42,19 @@ function matchRoute(parts, pathParts) {
 }
 
 // What reception may write without internet (public/js/outbox.js): sent later with the time it happened.
-const OFFLINE = /^\/api\/(stays(\/\d+\/(pay|extend|checkout))?|shift\/(restaurant|expense|wage)|reservations)$/;
+const OFFLINE = /^\/api\/(stays(\/\d+\/(pay|extend|checkout))?|shift\/(restaurant|expense|wage)|reservations|pos\/checks)$/;
 function happenedAt(req, path, body) {
   const at = req.headers['x-happened-at'];
   if (!at || req.method !== 'POST' || !OFFLINE.test(path)) return null;
   if (!isStamp(at)) throw new HttpError(400, 'Yazının vaxtı düzgün deyil');
   // The drawer of a closed shift has been counted: nothing is added to it afterwards.
   const shift = openShift();
-  const money = path !== '/api/reservations' || body?.deposit;
+  const money = path === '/api/reservations' ? body?.deposit : path !== '/api/pos/checks' || body?.close;
   if (money && shift && at < shift.opened_at.slice(0, 16)) {
     throw new HttpError(409, `Bu yazı (${at}) indiki növbə açılmazdan əvvələ aiddir, o növbənin kassası artıq sayılıb.`, 'old_shift');
   }
   const now = nowStamp();
-  return at < now ? at : null; // a computer whose clock is ahead
+  return at <= now ? at : null; // a computer whose clock is ahead
 }
 
 export async function handleApi(req, res, url) {
@@ -212,6 +213,8 @@ route('PUT', '/api/settings', 'settings', ({ body }) => {
   if (body.hour_rate !== undefined) {
     setSetting('hour_rate', body.hour_rate === '' || body.hour_rate === null ? '' : int(body.hour_rate, 'Saatlıq qiymət', { min: 0, max: 10000000 }));
   }
+  if (body.receipt_width !== undefined) setSetting('receipt_width', String(body.receipt_width) === '58' ? '58' : '80');
+  if (body.receipt_note !== undefined) setSetting('receipt_note', str(body.receipt_note, 200));
   if (body.currency !== undefined) {
     const cur = str(body.currency, 3).toUpperCase();
     if (!/^[A-Z]{3}$/.test(cur)) throw new HttpError(400, 'Valyuta 3 hərfli kod olmalıdır, məs. AZN, USD, EUR');
@@ -470,12 +473,12 @@ function folioBalance(id) {
 
 // Every entry made while a shift is open belongs to that shift (its cash and its sheet).
 function insertTx({ reservation_id = null, type, category = '', description = '', amount, method = '', date: d, by = '',
-  stay_id = null, staff_id = null, settles = 0 }) {
+  stay_id = null, staff_id = null, settles = 0, check_id = null }) {
   return db.prepare(`INSERT INTO transactions(reservation_id, type, category, description, amount, method, date, created_by,
-                       shift_id, stay_id, staff_id, created_at, settles)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                       shift_id, stay_id, staff_id, created_at, settles, check_id)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(reservation_id, type, category, description, amount, method, d || today(), by,
-      currentShiftId(), stay_id, staff_id, writtenAt(), settles).lastInsertRowid;
+      currentShiftId(), stay_id, staff_id, writtenAt(), settles, check_id).lastInsertRowid;
 }
 
 route('GET', '/api/reservations', 'reservations.view', ({ query }) => {
@@ -634,6 +637,7 @@ route('POST', '/api/reservations/:id/checkout', 'checkinout', ({ params, body, u
   const id = int(params.id, 'id');
   const r = rawReservation(id);
   if (r.status !== 'checked_in') throw new HttpError(400, 'Qonaq giriş etməyib.');
+  assertNoOpenBill('reservation_id', id);
   const pay = body.payment && body.payment.amount ? money(body.payment.amount, 'Ödəniş') : 0;
   if (pay > 0) {
     assertOnDuty(user);
@@ -856,11 +860,8 @@ route('POST', '/api/transactions/:id/void', 'any', ({ params, user }) => {
   if (t.type !== 'charge' || t.stay_id) assertOnDuty(user); // only the person on duty corrects their own drawer
   if (t.is_room_charge) throw new HttpError(400, 'Otaq haqqı rezervasiyaya bağlıdır — əvəzində qiyməti və ya tarixləri dəyişin.');
   if (t.voided) throw new HttpError(400, 'Bu əməliyyat artıq ləğv edilib.');
-  if (t.type === 'charge' && t.stay_id) {
-    const { left } = db.prepare(`SELECT COALESCE(SUM(CASE WHEN type = 'charge' THEN amount WHEN settles = 1 THEN -amount ELSE 0 END), 0) AS left
-      FROM transactions WHERE stay_id = ? AND voided = 0 AND category = ?`).get(t.stay_id, t.category);
-    if (left < t.amount) throw new HttpError(400, 'Bu sifarişin pulu alınıb. Əvvəlcə ödənişini ləğv edin.');
-  }
+  if (t.check_id) throw new HttpError(400, `Bu yazı restoranın ${t.check_id} nömrəli hesabındandır. "Restoran" səhifəsində həmin hesabı geri açıb düzəldin.`, 'pos_check');
+  if (orderPaid(t)) throw new HttpError(400, 'Bu sifarişin pulu alınıb. Əvvəlcə ödənişini ləğv edin.');
   db.prepare('UPDATE transactions SET voided = 1, voided_by = ?, voided_at = ? WHERE id = ?').run(who(user), nowStamp(), id);
 });
 
@@ -961,7 +962,13 @@ route('GET', '/api/reports/summary', 'finance', ({ query }) => {
 });
 
 // ---------------------------------------------------------------- shift sheet, 12-hour stays, staff
-registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden,
+/** A guest doesn't leave while the restaurant's bill for their room is still open. */
+function assertNoOpenBill(field, id) {
+  const open = isLate() ? null : openBillOf(field, id);
+  if (open) throw new HttpError(409, `Bu otağın bağlanmamış restoran hesabı var (${(open.sum / 100).toFixed(2).replace('.', ',')}). Əvvəlcə "Restoran" səhifəsində onu bağlayın və ya otağa yazın.`, 'open_check');
+}
+registerPosRoutes({ route, requirePerm, insertTx, who, forbidden });
+registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden, assertNoOpenBill,
   bookedGuests: () => listReservations(`r.status = 'checked_in'`) });
 registerGuestRoutes({ route, forbidden, who });
 registerFileRoutes({ route, forbidden, who });

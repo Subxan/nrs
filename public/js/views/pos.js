@@ -1,0 +1,511 @@
+// "Restoran": the sales screen. First the places (open bills, rooms with guests, tables), then one bill on the whole
+// screen like the hotel's old POS: money and number keys on the left, the bill in the middle, the menu on the right.
+// The bill being written lives here (and in this tab's storage), so a redraw or a refresh doesn't lose it.
+import { get, post, put, del } from '../api.js';
+import { esc, money, toCents, fromCents, can, session, settings, openModal, confirmDialog, handleForm, toast, empty, moneyInput, options,
+  fmtShort, timeOf, today, isDate, nowStamp, personName, SHIFT_METHODS } from '../ui.js';
+import { icon } from '../icons.js';
+import { changed } from '../actions.js';
+import { billTotal, lineSum, parseList, QTY } from '../posMath.js';
+import { printBill, printKitchen } from '../slip.js';
+
+const CUR = 'pos:cur';
+let cur = null; // the bill on the screen
+let ui = { cat: null, line: null, pad: '', q: '' };
+let menu = { categories: [], items: [] };
+const newUid = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const cellMoney = (c) => money(c).replace(/\s\S+$/, '');
+const place = (c) => (c.room_number ? `Otaq ${c.room_number}` : c.place || 'Otaqsız satış');
+const sum = (c) => billTotal(c);
+const live = (c) => c.lines.filter((l) => l.state !== 'void');
+const paidOf = (c) => c.pay.cash + c.pay.card + c.pay.transfer;
+
+function keep() {
+  try { if (cur) sessionStorage.setItem(CUR, JSON.stringify({ user: session.user?.id, cur })); else sessionStorage.removeItem(CUR); } catch { /* private mode */ }
+}
+function restore() {
+  if (cur) return;
+  try { const k = JSON.parse(sessionStorage.getItem(CUR)); if (k?.user === session.user?.id) cur = k.cur; } catch { /* nothing kept */ }
+}
+const start = (at) => {
+  cur = { uid: newUid(), rev: 0, id: null, status: 'open', place: '', stay_id: null, reservation_id: null, room_number: null, guest_name: '', persons: 1, note: '',
+    discount_pct: 0, discount_sum: 0, lines: [], pay: { cash: 0, card: 0, transfer: 0 }, dirty: false, ...at };
+  ui = { cat: null, line: null, pad: '', q: '' };
+};
+const open = (c) => { start({ ...structuredClone(c), pay: { cash: 0, card: 0, transfer: 0 }, dirty: false }); };
+
+// Ctrl+P on the sales screen prints the bill, not the screen.
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'p' || !cur || !document.querySelector('.pos-screen')) return;
+  e.preventDefault();
+  if (live(cur).length) printBill({ ...cur, ...sum(cur) }, nowStamp(), session.user?.username || ''); else toast('Hesab boşdur', 'error');
+});
+
+export async function posPage(el, ctx) {
+  restore();
+  const tab = can('finance') && ['menu', 'report'].includes(ctx.query.tab) ? ctx.query.tab : can('shift') ? 'sale' : 'report';
+  if (tab === 'menu') return menuTab(el, ctx);
+  if (tab === 'report') return reportTab(el, ctx);
+  const [m, checks, shift] = await Promise.all([get('/pos/menu'), get('/pos/checks'), get('/shift/current')]);
+  if (!ctx.isCurrent()) return;
+  menu = m;
+  const guests = [...(shift.in_house || []).map((g) => ({ ...g, key: 'stay_id' })), ...(shift.in_house_booked || []).map((g) => ({ ...g, key: 'reservation_id' }))]
+    .sort((a, b) => String(a.room_number).localeCompare(String(b.room_number), 'az', { numeric: true }));
+  if (cur && !cur.dirty && cur.rev) { // the same bill as the database has it now
+    const fresh = checks.open.find((c) => c.uid === cur.uid);
+    if (!fresh) cur = null; else if (fresh.rev !== cur.rev) { const { pay } = cur; open(fresh); cur.pay = pay; }
+    keep();
+  }
+  if (cur) saleScreen(el, { guests, shift }); else places(el, { checks, guests, shift });
+}
+const tabs = (on) => (can('finance') ? `<div class="seg" role="tablist">${[['', 'Satış', 'sale', can('shift')], ['?tab=menu', 'Menyu', 'menu', true], ['?tab=report', 'Hesabat', 'report', true]]
+  .filter((t) => t[3]).map(([q, label, k]) => `<a href="#/pos${q}" class="${k === on ? 'on' : ''}" role="tab">${label}</a>`).join('')}</div>` : '');
+const redraw = () => window.dispatchEvent(new Event('data-changed'));
+
+// ------------------------------------------------------------------ the places
+function places(el, { checks, guests, shift }) {
+  const ready = shift.open && shift.mine !== false;
+  const paidText = (c) => (c.unpaid ? 'ödənməz' : [...Object.entries(SHIFT_METHODS).map(([m, l]) => c.paid[m] && `${l} ${money(c.paid[m])}`), c.paid.room && `otağa ${money(c.paid.room)}`].filter(Boolean).join(' · '));
+  el.innerHTML = `
+    <div class="page">
+      <header class="page-head"><div><h1>Restoran</h1></div><div class="btn-row">${tabs('sale')}</div></header>
+      ${ready ? '' : `<div class="alert warn">${icon('alert')}<div><strong>Növbə sizdə açıq deyil</strong><div>Sifariş yazmaq olar, pul almaq üçün əvvəlcə <a href="#/shift">növbəni açın</a>.</div></div></div>`}
+      ${menu.items.length ? '' : `<div class="alert warn">${icon('info')}<div><strong>Menyu boşdur</strong><div>${can('finance') ? 'Məhsulları <a href="#/pos?tab=menu">Menyu</a> bölməsində yazın.' : 'Məhsulları menecer "Menyu" bölməsində yazmalıdır.'}</div></div></div>`}
+      <section class="card">
+        <header class="card-head"><h2>${icon('plus')} Yeni hesab</h2></header>
+        <div class="pos-places">
+          <button type="button" class="pos-place walk" data-walk><strong>${icon('utensils')} Otaqsız satış</strong><span>indi ödəyir</span></button>
+          ${guests.map((g, i) => `<button type="button" class="pos-place" data-guest="${i}"><strong>${esc(g.room_number)}</strong><span>${esc(g.guest_name)}</span></button>`).join('')}
+        </div>
+        <form class="pos-table" data-table><input name="place" maxlength="40" placeholder="Masa və ya ad, məs. Masa 3" aria-label="Masa"><button class="btn">${icon('plus')} Hesab aç</button></form>
+      </section>
+      <section class="card">
+        <header class="card-head"><h2>${icon('receipt')} Açıq hesablar</h2><span class="count">${checks.open.length}</span></header>
+        ${checks.open.length ? `<div class="pos-places">${checks.open.map((c) => `<button type="button" class="pos-place open" data-open="${esc(c.uid)}">
+          <strong>${esc(place(c))}</strong><span>${esc(c.guest_name || '')}${c.guest_name ? ' · ' : ''}${timeOf(c.opened_at)}${c.pending ? ' · gözləyir' : ''}</span><b>${money(sum(c).total)}</b></button>`).join('')}</div>` : empty('Açıq hesab yoxdur')}
+      </section>
+      <section class="card">
+        <header class="card-head"><h2>${icon('check')} Bu növbədə bağlananlar</h2><span class="count">${checks.closed.length}</span></header>
+        ${checks.closed.length ? `<div class="table-wrap"><table class="table compact" data-page><thead><tr><th>№</th><th>Vaxt</th><th>Yer</th><th>Nə</th><th>Ödəniş</th><th class="num">Məbləğ</th><th></th></tr></thead>
+          <tbody>${checks.closed.map((c) => `<tr><td>${c.id ?? '—'}</td><td>${timeOf(c.closed_at)}</td><td class="nowrap">${esc(place(c))}</td>
+            <td>${live(c).map((l) => `${l.qty === 100 ? '' : `${QTY(l.qty)} × `}${esc(l.name)}`).join(', ')}</td><td>${paidText(c)}</td><td class="num strong">${money(sum(c).total)}</td>
+            <td class="actions"><button class="btn small ghost" data-print="${esc(c.uid)}">${icon('printer')} Hesab</button>
+              ${ready && !c.pending ? `<button class="btn small ghost" data-reopen="${esc(c.uid)}">Geri aç</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : empty('Hələ satış yoxdur')}
+      </section>
+    </div>`;
+  const go = () => { keep(); redraw(); };
+  el.querySelector('[data-walk]').addEventListener('click', () => { start({}); go(); });
+  el.querySelectorAll('[data-guest]').forEach((b) => b.addEventListener('click', () => {
+    const g = guests[b.dataset.guest];
+    // The room has an open bill already: go on with it.
+    const c = checks.open.find((x) => x[g.key] === g.id);
+    if (c) open(c); else start({ [g.key]: g.id, room_number: g.room_number, guest_name: g.guest_name, persons: g.persons || 1 });
+    go();
+  }));
+  el.querySelector('[data-table]').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = e.target.place.value.trim();
+    if (!v) { e.target.place.focus(); return; }
+    const c = checks.open.find((x) => !x.room_number && x.place.toLocaleLowerCase('az') === v.toLocaleLowerCase('az'));
+    if (c) open(c); else start({ place: v });
+    go();
+  });
+  el.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => { open(checks.open.find((c) => c.uid === b.dataset.open)); go(); }));
+  el.querySelectorAll('[data-print]').forEach((b) => b.addEventListener('click', () => { const c = checks.closed.find((x) => x.uid === b.dataset.print); printBill({ ...c, ...sum(c) }, nowStamp(), ''); }));
+  el.querySelectorAll('[data-reopen]').forEach((b) => b.addEventListener('click', async () => {
+    const c = checks.closed.find((x) => x.uid === b.dataset.reopen);
+    if (!(await confirmDialog(`${c.id} nömrəli hesab (${place(c)}, ${money(sum(c).total)}) geri açılsın? Yazılmış ödənişi ləğv olunacaq, hesabı yenidən bağlamaq lazımdır.`, { title: 'Hesabı geri aç', ok: 'Geri aç', icon: 'receipt', tone: 'warn' }))) return;
+    try { open(await post(`/pos/checks/${c.uid}/reopen`)); go(); } catch (e) { toast(e.message, 'error'); }
+  }));
+}
+
+// ------------------------------------------------------------------ one bill
+/** Sends the bill as it is on the screen. more: { close } or { cancel }. Returns the saved bill. */
+async function save(more = {}) {
+  const lines = cur.lines.map(({ uid, item_id, name, category, price, qty, note, state, reason, sent }) => ({ uid, item_id, name, category, price, qty, note, state, reason, sent }));
+  const body = { uid: cur.uid, rev: cur.rev, place: cur.place, stay_id: cur.stay_id, reservation_id: cur.reservation_id, persons: cur.persons, note: cur.note,
+    discount_pct: cur.discount_pct, discount_sum: cur.discount_sum, lines, label: place(cur), ...more };
+  try {
+    const r = await post('/pos/checks', body);
+    if (r.queued) return { ...cur, rev: cur.rev + 1, lines: cur.lines.map((l) => ({ ...l, at: l.at || nowStamp() })), ...sum(cur) };
+    return r;
+  } catch (e) {
+    if (e.code === 'check_changed' || e.code === 'check_closed') {
+      // Somebody else saved it meanwhile: their bill, with what was added here since.
+      const fresh = (await get('/pos/checks').catch(() => null))?.open.find((c) => c.uid === cur.uid);
+      const added = cur.lines.filter((l) => !l.at);
+      if (fresh) { open(fresh); cur.lines.push(...added); cur.dirty = added.length > 0; keep(); redraw(); }
+      throw new Error(fresh ? 'Bu hesab başqa kompüterdə dəyişdirilib. Yenilənmiş hesaba baxıb davam edin.' : 'Bu hesab artıq bağlanıb.');
+    }
+    throw e;
+  }
+}
+
+function askReason(title, question, chips) {
+  return new Promise((resolve) => {
+    let out = null;
+    openModal({ title, icon: 'info', tone: 'warn',
+      body: `<form class="form"><p class="hint">${esc(question)}</p><div class="hour-chips">${chips.map((c) => `<button type="button" class="hchip" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+        <label class="field"><span>Səbəb *</span><input name="reason" maxlength="120" required></label><div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Təsdiq et</button></footer></form>`,
+      onMount(m, close) {
+        const f = m.querySelector('form');
+        m.querySelectorAll('[data-c]').forEach((b) => b.addEventListener('click', () => { f.reason.value = b.dataset.c; f.requestSubmit(); }));
+        handleForm(f, (v) => { out = v.reason.trim(); close(); });
+      },
+      onClose: () => resolve(out) });
+  });
+}
+
+function saleScreen(el, { guests }) {
+  el.innerHTML = `
+    <div class="pos-screen">
+      <aside class="pos-pay">
+        <div class="pos-display" data-display></div>
+        <div class="pos-keys">${['7', '8', '9', '4', '5', '6', '1', '2', '3', '0', ',', 'C'].map((k) => `<button type="button" data-key="${k}">${k}</button>`).join('')}
+          ${[50, 150, 200].map((q) => `<button type="button" class="q" data-qty="${q}" title="Miqdar">${QTY(q)}</button>`).join('')}</div>
+        <div class="pos-two"><button type="button" class="btn" data-do="qty">Miqdar</button><button type="button" class="btn" data-do="price">Qiymət</button></div>
+        <h4>Endirim</h4>
+        <div class="pos-keys four">${[5, 10, 25, 50].map((p) => `<button type="button" data-pct="${p}">${p}%</button>`).join('')}</div>
+        <button type="button" class="btn small" data-do="discount">Yazılan məbləğ qədər</button>
+        <h4>Ödəniş</h4>
+        <button type="button" class="btn pos-m" data-pay="cash">${icon('cash')} Nağd</button>
+        <button type="button" class="btn pos-m" data-pay="card">${icon('card')} POS terminal</button>
+        <button type="button" class="btn pos-m" data-pay="transfer">${icon('phone')} Köçürmə</button>
+      </aside>
+      <section class="pos-bill">
+        <header><div><h1 data-place></h1><p class="muted" data-sub></p></div><button type="button" class="btn" data-do="leave">${icon('back')} Çıxış</button></header>
+        <div class="pos-lines" data-lines></div>
+        <div class="pos-sums" data-sums></div>
+        <div class="pos-acts">
+          <button type="button" class="btn small" data-do="note">Qeyd</button><button type="button" class="btn small" data-do="treat">İkram</button>
+          <button type="button" class="btn small" data-do="remove">Sil</button><button type="button" class="btn small" data-do="split">Hesabı ayır</button>
+          <button type="button" class="btn small" data-do="move">Yeri dəyiş</button><button type="button" class="btn small" data-do="kitchen">${icon('printer')} Mətbəxə</button>
+          <button type="button" class="btn small" data-do="print">${icon('printer')} Hesab</button><button type="button" class="btn small" data-do="unpaid">Ödənməz</button>
+          <button type="button" class="btn small danger-ghost" data-do="cancel">Ləğv et</button>
+        </div>
+        <footer><button type="button" class="btn" data-do="save">Sifarişi yaz</button><button type="button" class="btn" data-do="room">Otağa yaz</button><button type="button" class="btn primary" data-do="close">Hesabı bağla</button></footer>
+      </section>
+      <section class="pos-menu">
+        <input type="search" data-q placeholder="Məhsul axtar" aria-label="Məhsul axtar">
+        <div class="pos-cats" data-cats></div>
+        <div class="pos-items" data-items></div>
+      </section>
+    </div>`;
+  const $ = (s) => el.querySelector(s);
+  const line = () => cur.lines.find((l) => l.uid === ui.line && l.state !== 'void') || null;
+  const need = () => { const l = line(); if (!l) toast('Əvvəlcə hesabdan bir sətir seçin', 'error'); return l; };
+  const typed = () => { const v = ui.pad; ui.pad = ''; return v; };
+  const edited = () => { cur.dirty = true; cur.pay = { cash: 0, card: 0, transfer: 0 }; draw(); };
+  const inRoom = () => cur.stay_id || cur.reservation_id;
+
+  function draw() {
+    if (!cur) return;
+    const t = sum(cur);
+    const left = t.total - paidOf(cur);
+    $('[data-display]').textContent = ui.pad || '0';
+    $('[data-place]').textContent = place(cur);
+    $('[data-sub]').textContent = [cur.guest_name, cur.id && `№ ${cur.id}`, cur.note].filter(Boolean).join(' · ');
+    $('[data-lines]').innerHTML = cur.lines.length ? cur.lines.map((l) => `
+      <button type="button" class="pos-line ${l.uid === ui.line ? 'on' : ''} ${l.state}" data-line="${esc(l.uid)}" ${l.state === 'void' ? 'disabled' : ''}>
+        <span class="q">${QTY(l.qty)}</span><span class="n">${esc(l.name)}${l.sent ? ` <i title="Mətbəxə verilib">${icon('check')}</i>` : ''}
+          ${l.note || l.state !== 'ok' ? `<em>${esc([l.state === 'treat' && 'ikram', l.state === 'void' && 'silinib', l.reason, l.note].filter(Boolean).join(' · '))}</em>` : ''}</span>
+        <span class="p">${l.state === 'ok' ? cellMoney(lineSum(l)) : '—'}</span></button>`).join('') : '<p class="muted pos-hint">Sağdan məhsul seçin. Əvvəl rəqəm yığsanız, o qədər əlavə olunar.</p>';
+    const row = (label, v, cls = '', x = '') => `<div class="${cls}"><span>${label}</span><span>${v}${x}</span></div>`;
+    $('[data-sums]').innerHTML = `${t.discount ? row('Cəm', money(t.gross)) + row(`Endirim${cur.discount_pct ? ` ${cur.discount_pct}%` : ''}`, `−${money(t.discount)}`, 'neg') : ''}
+      ${row('Yekun', money(t.total), 'total')}
+      ${Object.entries(SHIFT_METHODS).filter(([m]) => cur.pay[m]).map(([m, l]) => row(l, money(cur.pay[m]), '', `<button type="button" class="icon-btn" data-unpay="${m}" title="Sil" aria-label="${l}: sil">${icon('close')}</button>`)).join('')}
+      ${paidOf(cur) ? (left >= 0 ? row('Qalır', money(left), left ? 'neg' : 'pos') : row('Qaytarılacaq pul', money(-left), 'pos strong')) : ''}`;
+    el.querySelectorAll('[data-pct]').forEach((b) => b.classList.toggle('on', Number(b.dataset.pct) === cur.discount_pct));
+    $('[data-do=room]').hidden = !inRoom();
+    $('[data-do=save]').disabled = !cur.dirty;
+    $('[data-do=close]').classList.toggle('ready', live(cur).length > 0 && left <= 0);
+    $('[data-cats]').innerHTML = menu.categories.map((c) => `<button type="button" class="${c.id === ui.cat && !ui.q ? 'on' : ''}" data-cat="${c.id}">${esc(c.name)}</button>`).join('');
+    const fold = (s) => s.toLocaleLowerCase('az');
+    const list = menu.items.filter((i) => i.active && (ui.q ? fold(i.name).includes(fold(ui.q)) : i.category_id === ui.cat));
+    $('[data-items]').innerHTML = list.length ? list.map((i) => `<button type="button" data-item="${i.id}"><span>${esc(i.name)}</span><b>${i.open_price ? 'qiymət yazılır' : cellMoney(i.price)}</b></button>`).join('')
+      : `<p class="muted pos-hint">${ui.q ? 'Belə məhsul yoxdur' : ui.cat ? 'Bu kateqoriyada məhsul yoxdur' : 'Kateqoriya seçin'}</p>`;
+    keep();
+  }
+
+  function qtyTyped(v) {
+    const q = Math.round(Number(v.replace(',', '.')) * 100);
+    if (!(q > 0 && q <= 100000)) { toast('Miqdarı düzgün yazın, məs. 2 və ya 1,5', 'error'); return 0; }
+    return q;
+  }
+  async function setQty(l, q) { l.qty = q; edited(); }
+  function add(i) {
+    const v = typed();
+    let q = 100; let price = i.price;
+    if (v && i.open_price) price = toCents(v); else if (v) { q = qtyTyped(v); if (!q) return draw(); }
+    if (i.open_price && !v) { toast(`${i.name}: əvvəlcə qiyməti rəqəmlərlə yığın, sonra məhsula basın`, 'error'); return; }
+    const c = menu.categories.find((x) => x.id === i.category_id);
+    const same = cur.lines.find((l) => !l.at && l.item_id === i.id && l.state === 'ok' && !l.note && !l.sent && l.price === price);
+    if (same) { same.qty += q; ui.line = same.uid; } else {
+      const l = { uid: newUid(), item_id: i.id, name: i.name, category: c?.name || '', price, qty: q, note: '', state: 'ok', reason: '', sent: 0 };
+      cur.lines.push(l); ui.line = l.uid;
+    }
+    edited();
+    const box = $('[data-lines]'); box.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+  }
+  const done = (text) => { cur = null; keep(); toast(text); redraw(); };
+  const asClose = (extra = {}) => { const { total } = sum(cur); return { total, cash: Math.min(cur.pay.cash, total - cur.pay.card - cur.pay.transfer), pos: cur.pay.card, transfer: cur.pay.transfer, ...extra }; };
+  async function finish(extra) {
+    const c = await save({ close: asClose(extra) });
+    const left = -(sum(cur).total - paidOf(cur));
+    done(`Hesab bağlandı: ${money(sum(c).total)}${left > 0 && !extra ? ` · qaytarın ${money(left)}` : ''}`);
+  }
+
+  const actions = {
+    qty() { const l = need(); if (!l) return; const v = typed(); if (!v) { toast('Əvvəlcə miqdarı rəqəmlərlə yığın', 'error'); return; } const q = qtyTyped(v); if (q) setQty(l, q); else draw(); },
+    price() {
+      const l = need(); if (!l) return;
+      const i = menu.items.find((x) => x.id === l.item_id);
+      if (!i?.open_price && !can('finance')) { toast('Menyudakı qiyməti yalnız rəhbər dəyişə bilər', 'error'); return; }
+      const p = toCents(typed());
+      if (!(p >= 0)) { toast('Əvvəlcə qiyməti rəqəmlərlə yığın', 'error'); draw(); return; }
+      l.price = p; edited();
+    },
+    discount() { const p = toCents(typed()); if (!(p >= 0)) { toast('Əvvəlcə endirim məbləğini yığın', 'error'); return; } cur.discount_pct = 0; cur.discount_sum = p; edited(); },
+    async note() {
+      const l = line();
+      openModal({ title: l ? `Qeyd · ${l.name}` : 'Hesaba qeyd', icon: 'info', body: `<form class="form"><label class="field"><span>Qeyd</span><input name="note" maxlength="120" autofocus value="${esc(l ? l.note : cur.note)}" placeholder="məs. acısız, soğansız"></label>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Yadda saxla</button></footer></form>`,
+      onMount(m, close) { m.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); if (l) l.note = e.target.note.value.trim(); else cur.note = e.target.note.value.trim(); close(); cur.dirty = true; draw(); }); } });
+    },
+    async treat() {
+      const l = need(); if (!l) return;
+      if (l.state === 'treat') { l.state = 'ok'; l.reason = ''; edited(); return; }
+      const r = await askReason('İkram', `${l.name}: qonaqdan pul alınmayacaq.`, ['Daimi müştəri', 'Gecikməyə görə', 'Rəhbərin qonağı']);
+      if (r) { l.state = 'treat'; l.reason = r; edited(); }
+    },
+    async remove() {
+      const l = need(); if (!l) return;
+      if (l.at) {
+        const r = await askReason('Məhsulu sil', `${l.name} artıq hesaba yazılıb. Silinmə hesabatda görünəcək.`, ['Səhv yazılıb', 'Qonaq imtina etdi', 'Xarab oldu, atıldı']);
+        if (!r) return;
+        l.state = 'void'; l.reason = r;
+      } else cur.lines = cur.lines.filter((x) => x !== l);
+      ui.line = null; edited();
+    },
+    split() {
+      const list = live(cur);
+      if (list.length < 2 && !(list[0]?.qty > 100)) { toast('Ayırmaq üçün hesabda ən azı iki məhsul olmalıdır', 'error'); return; }
+      openModal({ title: 'Hesabı ayır', icon: 'swap', subtitle: 'Seçilənlər eyni yerin yeni hesabına keçəcək',
+        body: `<form class="form"><ul class="list">${list.map((l, n) => `<li><label class="check grow"><input type="checkbox" name="on${n}"><span>${esc(l.name)}<em>${money(lineSum(l))}</em></span></label>
+          <input class="pos-splitq" name="q${n}" inputmode="decimal" value="${QTY(l.qty)}" aria-label="Miqdar" ${l.qty > 100 ? '' : 'readonly'}></li>`).join('')}</ul><div class="form-error" hidden></div>
+          <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Ayır</button></footer></form>`,
+        onMount(m, close) {
+          const f = m.querySelector('form');
+          handleForm(f, async () => {
+            const lines = list.map((l, n) => ({ uid: l.uid, qty: Math.round(Number(f[`q${n}`].value.replace(',', '.')) * 100), on: f[`on${n}`].checked, max: l.qty })).filter((x) => x.on);
+            if (!lines.length) throw new Error('Ayrılacaq məhsulları seçin');
+            if (lines.some((x) => !(x.qty > 0 && x.qty <= x.max))) throw new Error('Miqdar hesabdakından çox ola bilməz');
+            if (cur.dirty || !cur.rev) { const c = await save(); open(c); keep(); }
+            const { to } = await post(`/pos/checks/${cur.uid}/split`, { rev: cur.rev, new_uid: newUid(), lines: lines.map(({ uid, qty }) => ({ uid, qty })) });
+            open(to); keep(); close(); toast('Hesab ayrıldı. İndi yeni hesab açıqdır, köhnəsi "Açıq hesablar"dadır'); redraw();
+          });
+        } });
+    },
+    move() {
+      openModal({ title: 'Yeri dəyiş', icon: 'swap', body: `<form class="form"><label class="field"><span>Otaq</span><select name="g"><option value="">Otaqsız</option>${guests.map((g, i) => `<option value="${i}" ${cur[g.key] === g.id ? 'selected' : ''}>${esc(g.room_number)} · ${esc(g.guest_name)}</option>`).join('')}</select></label>
+        <label class="field"><span>Masa və ya ad</span><input name="place" maxlength="40" value="${esc(cur.place)}"></label>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Dəyiş</button></footer></form>`,
+      onMount(m, close) {
+        m.querySelector('form').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const g = guests[e.target.g.value];
+          Object.assign(cur, { stay_id: null, reservation_id: null, room_number: g?.room_number ?? null, guest_name: g?.guest_name ?? '', place: e.target.place.value.trim(), dirty: true });
+          if (g) cur[g.key] = g.id;
+          close(); draw();
+        });
+      } });
+    },
+    async kitchen() {
+      const list = cur.lines.filter((l) => l.state !== 'void' && !l.sent);
+      if (!list.length) { toast('Mətbəxə yeni sifariş yoxdur', 'error'); return; }
+      const slip = structuredClone(list);
+      list.forEach((l) => { l.sent = 1; });
+      let c;
+      try { c = await save(); } catch (e) { list.forEach((l) => { l.sent = 0; }); throw e; }
+      const { pay } = cur; open(c); cur.pay = pay; draw();
+      printKitchen(cur, slip, nowStamp(), session.user?.username || '');
+    },
+    print() { if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; } printBill({ ...cur, ...sum(cur) }, nowStamp(), session.user?.username || ''); },
+    async unpaid() {
+      if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; }
+      const r = await askReason('Ödənməz hesab', 'Pul alınmayacaq, hesabatda ayrıca görünəcək.', ['İşçi yeməyi', 'Rəhbərin qonağı', 'Otelin hesabına']);
+      if (!r) return;
+      cur.pay = { cash: 0, card: 0, transfer: 0 };
+      await finish({ unpaid: true, reason: r });
+    },
+    async cancel() {
+      if (!cur.rev) {
+        if (cur.lines.length && !(await confirmDialog('Yazılmamış hesab silinsin?', { title: 'Hesabı ləğv et', ok: 'Sil', danger: true }))) return;
+        cur = null; keep(); redraw(); return;
+      }
+      const r = await askReason('Hesabı ləğv et', `${place(cur)} · ${money(sum(cur).total)}`, ['Səhv yazılıb', 'Qonaq imtina etdi', 'Sınaq']);
+      if (r) { await save({ cancel: r }); done('Hesab ləğv edildi'); }
+    },
+    async save() { const c = await save(); done(`Sifariş yazıldı: ${place(c)}, ${money(sum(c).total)}`); },
+    async room() {
+      if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; }
+      const rest = sum(cur).total - paidOf(cur);
+      if (rest <= 0) { await finish(); return; }
+      const ok = await confirmDialog(`${money(rest)} ${cur.guest_name} (otaq ${cur.room_number}) borcuna yazılsın? Pul çıxışda alınacaq.`, { title: 'Otağa yaz', ok: 'Otağa yaz', icon: 'door' });
+      if (ok) await finish({ to_room: true });
+    },
+    async close() {
+      if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; }
+      const left = sum(cur).total - paidOf(cur);
+      if (left > 0) { toast(`Hələ ${money(left)} qalır. Nağd, POS və ya köçürmə düyməsinə basın`, 'error'); return; }
+      await finish();
+    },
+    async leave() {
+      if (cur.dirty && cur.lines.length) {
+        const ok = await confirmDialog('Sifariş hələ yazılmayıb. Yazılıb açıq hesablara əlavə edilsin?', { title: 'Yazılmamış sifariş', ok: 'Yaz və çıx', cancel: 'Hesaba qayıt', icon: 'receipt', tone: 'warn' });
+        if (ok) await actions.save();
+        return;
+      }
+      cur = null; keep(); redraw();
+    },
+  };
+
+  let busy = false;
+  el.querySelector('.pos-screen').addEventListener('click', async (e) => {
+    const b = e.target.closest('button');
+    if (!b || !cur) return;
+    const d = b.dataset;
+    if (d.key) { if (d.key === 'C') ui.pad = ''; else if (ui.pad.length < 8 && !(d.key === ',' && ui.pad.includes(','))) ui.pad += d.key === ',' && !ui.pad ? '0,' : d.key; draw(); return; }
+    if (d.line) { ui.line = ui.line === d.line ? null : d.line; draw(); return; }
+    if (d.cat) { ui.cat = Number(d.cat); ui.q = ''; $('[data-q]').value = ''; draw(); return; }
+    if (d.item) { add(menu.items.find((i) => i.id === Number(d.item))); return; }
+    if (d.qty) { const l = need(); if (l) setQty(l, Number(d.qty)); return; }
+    if (d.pct) { cur.discount_pct = cur.discount_pct === Number(d.pct) ? 0 : Number(d.pct); cur.discount_sum = 0; edited(); return; }
+    if (d.unpay) { cur.pay[d.unpay] = 0; draw(); return; }
+    if (d.pay) {
+      const left = sum(cur).total - paidOf(cur);
+      const v = typed();
+      const a = v ? toCents(v) : left;
+      if (!(a > 0)) toast(live(cur).length ? 'Ödəniş tamdır, hesabı bağlayın' : 'Hesab boşdur', 'error');
+      else if (d.pay !== 'cash' && a > left) toast(`${SHIFT_METHODS[d.pay]}: qalandan (${money(Math.max(0, left))}) çox yazmaq olmaz`, 'error');
+      else cur.pay[d.pay] += a;
+      draw(); return;
+    }
+    if (!d.do || busy) return;
+    busy = true;
+    try { await actions[d.do](); } catch (err) { toast(err.message, 'error'); } finally { busy = false; }
+  });
+  $('[data-q]').addEventListener('input', (e) => { ui.q = e.target.value.trim(); draw(); });
+  $('[data-q]').value = ui.q;
+  draw();
+}
+
+// ------------------------------------------------------------------ the menu
+async function menuTab(el, ctx) {
+  menu = await get('/pos/menu');
+  if (!ctx.isCurrent()) return;
+  const cat = menu.categories.find((c) => String(c.id) === ctx.query.cat) || menu.categories[0];
+  const items = menu.items.filter((i) => i.category_id === cat?.id);
+  const names = Object.fromEntries(menu.categories.map((c) => [c.id, c.name]));
+  el.innerHTML = `
+    <div class="page">
+      <header class="page-head"><div><h1>Restoran · Menyu</h1></div><div class="btn-row">${tabs('menu')}</div></header>
+      ${menu.items.length ? '' : `<div class="alert warn">${icon('info')}<div><strong>Menyu boşdur</strong><div>Məhsulları kateqoriya üzrə yazın və ya siyahını yapışdırın. Ekranı sınamaq üçün uydurma məhsullar da əlavə etmək olar.</div>
+        <div class="btn-row"><button class="btn small" data-sample>Nümunə məhsulları əlavə et</button></div></div></div>`}
+      <div class="pos-menu-edit">
+        <section class="card"><header class="card-head"><h2>Kateqoriyalar</h2><span class="spacer"></span><button class="btn small" data-cat-new>${icon('plus')} Yeni</button></header>
+          <ul class="list">${menu.categories.map((c, n) => `<li class="${c.id === cat?.id ? 'on' : ''}"><button type="button" class="link-name grow" data-cat="${c.id}">${esc(c.name)}</button>
+            <span class="muted">${menu.items.filter((i) => i.category_id === c.id).length}</span>${n ? `<button class="icon-btn" data-up="category:${c.id}" title="Yuxarı" aria-label="${esc(c.name)}: yuxarı">${icon('chevron')}</button>` : ''}</li>`).join('')}</ul></section>
+        <section class="card">${cat ? `<header class="card-head"><h2>${esc(cat.name)}</h2><span class="count">${items.length}</span><span class="spacer"></span>
+            <button class="btn small ghost" data-cat-edit>Adını dəyiş</button><button class="btn small" data-paste>Siyahı yapışdır</button><button class="btn small primary" data-new>${icon('plus')} Məhsul</button></header>
+          ${items.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Məhsul</th><th class="num">Qiymət</th><th>Satışda</th><th></th></tr></thead><tbody>${items.map((i, n) => `<tr class="${i.active ? '' : 'muted'}">
+            <td>${esc(i.name)}</td><td class="num">${i.open_price ? 'satışda yazılır' : money(i.price)}</td>
+            <td><button class="btn small ghost" data-active="${i.id}">${i.active ? 'var' : 'bitib'}</button></td>
+            <td class="actions">${n ? `<button class="icon-btn" data-up="item:${i.id}" title="Yuxarı" aria-label="${esc(i.name)}: yuxarı">${icon('chevron')}</button>` : ''}<button class="btn small ghost" data-edit="${i.id}">Düzəliş</button>
+              <button class="icon-btn" data-del="${i.id}" title="Sil" aria-label="${esc(i.name)}: sil">${icon('close')}</button></td></tr>`).join('')}</tbody></table></div>` : empty('Bu kateqoriyada məhsul yoxdur')}` : empty('Əvvəlcə kateqoriya əlavə edin')}</section>
+      </div>
+    </div>`;
+  const run = async (fn, text) => { try { const r = await fn(); if (text) toast(text); changed(); return r; } catch (e) { toast(e.message, 'error'); return null; } };
+  const catForm = (c) => openModal({ title: c ? 'Kateqoriya' : 'Yeni kateqoriya', body: `<form class="form"><label class="field"><span>Adı *</span><input name="name" maxlength="80" required value="${esc(c?.name || '')}"></label><div class="form-error" hidden></div>
+    <footer class="modal-foot">${c ? '<button type="button" class="btn danger-ghost" data-rm>Sil</button>' : ''}<button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Yadda saxla</button></footer></form>`,
+  onMount(m, close) {
+    handleForm(m.querySelector('form'), async (v) => { if (c) await put(`/pos/menu/categories/${c.id}`, v); else await post('/pos/menu/categories', v); close(); changed(); });
+    m.querySelector('[data-rm]')?.addEventListener('click', async () => { if (await run(() => del(`/pos/menu/categories/${c.id}`), 'Kateqoriya silindi')) close(); });
+  } });
+  const itemForm = (i) => openModal({ title: i ? 'Məhsul' : `Yeni məhsul · ${cat.name}`, body: `<form class="form">
+    <label class="field"><span>Adı *</span><input name="name" maxlength="80" required value="${esc(i?.name || '')}"></label>
+    <div class="grid-2"><label class="field"><span>Qiymət</span>${moneyInput('price', i ? fromCents(i.price) : '')}</label>
+      <label class="field"><span>Kateqoriya</span><select name="category_id">${options(names, String(cat.id))}</select></label></div>
+    <label class="check"><input type="checkbox" name="open_price" ${i?.open_price ? 'checked' : ''}><span>Qiyməti satış vaxtı yazılır<em>Menyuda olmayan xüsusi sifarişlər üçün</em></span></label>
+    <div class="form-error" hidden></div><footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Yadda saxla</button></footer></form>`,
+  onMount(m, close) {
+    const f = m.querySelector('form');
+    handleForm(f, async (v) => {
+      const price = v.price ? toCents(v.price) : 0;
+      if (!(price >= 0)) throw new Error('Qiyməti düzgün yazın, məs. 6 və ya 6,50');
+      if (!price && !f.open_price.checked) throw new Error('Qiyməti yazın');
+      const b = { name: v.name, price, category_id: Number(v.category_id), open_price: f.open_price.checked };
+      if (i) await put(`/pos/menu/items/${i.id}`, b); else await post('/pos/menu/items', b);
+      close(); toast(`${v.name}: yadda saxlanıldı`); changed();
+    });
+  } });
+  el.querySelector('[data-sample]')?.addEventListener('click', () => run(() => post('/pos/menu/sample'), 'Nümunə məhsullar əlavə edildi'));
+  el.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => { ctx.setQuery({ cat: b.dataset.cat }); redraw(); }));
+  el.querySelector('[data-cat-new]').addEventListener('click', () => catForm(null));
+  el.querySelector('[data-cat-edit]')?.addEventListener('click', () => catForm(cat));
+  el.querySelector('[data-new]')?.addEventListener('click', () => itemForm(null));
+  el.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => itemForm(items.find((i) => i.id === Number(b.dataset.edit)))));
+  el.querySelectorAll('[data-active]').forEach((b) => b.addEventListener('click', () => run(() => put(`/pos/menu/items/${b.dataset.active}`, { active: !items.find((i) => i.id === Number(b.dataset.active)).active }))));
+  el.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => { const [kind, id] = b.dataset.up.split(':'); run(() => post('/pos/menu/up', { kind, id: Number(id) })); }));
+  el.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+    const i = items.find((x) => x.id === Number(b.dataset.del));
+    if (await confirmDialog(`${i.name} menyudan silinsin? Köhnə hesablarda qalacaq.`, { title: 'Məhsulu sil', ok: 'Sil', danger: true, icon: 'trash' })) run(() => del(`/pos/menu/items/${i.id}`), `${i.name} silindi`);
+  }));
+  el.querySelector('[data-paste]')?.addEventListener('click', () => openModal({ title: `Siyahı yapışdır · ${cat.name}`, icon: 'clip', subtitle: 'Hər sətirdə məhsulun adı və qiyməti. Excel-dən iki sütunu köçürmək olar.',
+    body: `<form class="form"><label class="field"><span>Siyahı *</span><textarea name="text" rows="10" required placeholder="Lülə kabab 6&#10;Tikə kabab 9,50"></textarea></label><p class="hint">Eyni adlı məhsul varsa, yalnız qiyməti dəyişir.</p><div class="form-error" hidden></div>
+      <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Əlavə et</button></footer></form>`,
+    onMount(m, close) {
+      handleForm(m.querySelector('form'), async (v) => {
+        const r = await post('/pos/menu/bulk', { category_id: cat.id, items: parseList(v.text) });
+        close(); toast(`${r.added} məhsul əlavə edildi${r.changed ? `, ${r.changed} qiymət dəyişdi` : ''}`); changed();
+      });
+    } }));
+}
+// ------------------------------------------------------------------ what was sold
+async function reportTab(el, ctx) {
+  const from = isDate(ctx.query.from) ? ctx.query.from : today();
+  const to = isDate(ctx.query.to) ? ctx.query.to : today();
+  const r = await get(`/pos/report?from=${from}&to=${to}`);
+  if (!ctx.isCurrent()) return;
+  const at = (x) => `${fmtShort(x.at.slice(0, 10))} ${timeOf(x.at)}`;
+  const what = (l) => (l.state === 'void' ? '<span class="neg">silinib</span>' : l.state === 'treat' ? 'ikram' : `qiymət dəyişib: ${money(l.menu_price)} → ${money(l.price)}`);
+  const odd = [
+    ...r.lines.map((l) => ({ ...l, html: `${what(l)} · ${QTY(l.qty)} × ${esc(l.name)}` })),
+    ...r.discounts.map((d) => ({ ...d, html: `endirim${d.pct ? ` ${d.pct}%` : ''}` })),
+    ...r.unpaid.map((d) => ({ ...d, html: 'ödənməz hesab' })), ...r.cancelled.map((d) => ({ ...d, html: '<span class="neg">hesab ləğv edilib</span>' })),
+  ].sort((a, b) => b.at.localeCompare(a.at));
+  const stat = (label, v, em = '') => `<div class="stat"><span>${label}</span><strong class="money">${v}</strong><em>${em}</em></div>`;
+  el.innerHTML = `
+    <div class="page">
+      <header class="page-head"><div><h1>Restoran · Hesabat</h1><p class="sub">Bağlanmış hesablar üzrə</p></div>
+        <div class="btn-row">${tabs('report')}<div class="date-nav"><input type="date" value="${from}" data-from><span class="muted">—</span><input type="date" value="${to}" data-to></div></div></header>
+      <section class="stats">
+        ${stat('Satış', money(r.total), `${r.checks} hesab`)}${stat('Nağd', money(r.paid.cash))}${stat('POS terminal', money(r.paid.card), r.paid.transfer ? `köçürmə ${money(r.paid.transfer)}` : '')}
+        ${stat('Otağa yazılıb', money(r.paid.room), 'pulu çıxışda')}${stat('Endirim', money(r.discount), `endirimsiz ${money(r.gross)}`)}
+      </section>
+      <section class="card"><header class="card-head"><h2>Məhsullar</h2><span class="count">${r.items.length}</span></header>
+        ${r.items.length ? `<div class="table-wrap"><table class="table" data-page><thead><tr><th>Məhsul</th><th>Kateqoriya</th><th class="num">Miqdar</th><th class="num">Məbləğ</th></tr></thead>
+          <tbody>${r.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="muted">${esc(i.category)}</td><td class="num">${QTY(i.qty)}</td><td class="num strong">${money(i.sum)}</td></tr>`).join('')}</tbody></table></div>` : empty('Bu dövrdə satış yoxdur')}</section>
+      <section class="card"><header class="card-head"><h2>Endirim, ikram, silinmə</h2><span class="count">${odd.length}</span></header>
+        ${odd.length ? `<div class="table-wrap"><table class="table" data-page><thead><tr><th>Vaxt</th><th>Hesab</th><th>Nə</th><th>Səbəb</th><th>Kim</th><th class="num">Məbləğ</th></tr></thead>
+          <tbody>${odd.map((x) => `<tr><td class="nowrap">${at(x)}</td><td>№ ${x.check_no}</td><td>${x.html}</td><td>${esc(x.reason || '')}</td><td>${esc(personName(x.by))}</td><td class="num">${money(x.sum)}</td></tr>`).join('')}</tbody></table></div>` : empty('Yoxdur')}</section>
+    </div>`;
+  const range = () => {
+    const f = el.querySelector('[data-from]').value; const t = el.querySelector('[data-to]').value;
+    if (!f || !t) return;
+    if (t < f) { toast('Son tarix başlanğıcdan əvvəl ola bilməz', 'error'); return; }
+    ctx.setQuery({ from: f, to: t }); redraw();
+  };
+  el.querySelectorAll('[data-from], [data-to]').forEach((i) => i.addEventListener('change', range));
+}

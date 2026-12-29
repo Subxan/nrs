@@ -62,6 +62,8 @@ if (!txCols.includes('shift_id')) {
 }
 // A restaurant order may be paid at check-out: it is written on the stay as a 'charge' (no money yet), and the money
 // that settles it later is an 'income' with settles = 1, in the shift that took it.
+// Money taken on the restaurant's sales screen belongs to its bill (src/pos.js).
+if (!txCols.includes('check_id')) db.exec('ALTER TABLE transactions ADD COLUMN check_id INTEGER; CREATE INDEX IF NOT EXISTS idx_tx_check ON transactions(check_id)');
 if (!txCols.includes('settles')) db.exec('ALTER TABLE transactions ADD COLUMN settles INTEGER NOT NULL DEFAULT 0');
 initGuests();
 
@@ -140,7 +142,7 @@ export function assertOnDuty(user) {
 /** Shifts a person may look at: their own (opened or closed by them); finance sees all. */
 const mayView = (user, shift) => privileged(user) || sameName(shift.opened_by, user.username) || sameName(shift.closed_by, user.username);
 
-function requireOpenShift(user) {
+export function requireOpenShift(user) {
   const s = openShift();
   if (!s) throw new HttpError(409, 'Növbə açılmayıb. Əvvəlcə növbəni açın.', 'no_shift');
   if (user !== undefined) assertOnDuty(user);
@@ -178,6 +180,12 @@ const owed = (stayId) => {
   const { due, res_due, status } = db.prepare(`SELECT ${DUE} AS due, ${RES_DUE} AS res_due, s.status FROM stays s WHERE s.id = ?`).get(stayId);
   return status === 'void' ? { due: 0, res_due: 0 } : { due, res_due };
 };
+
+/** Has the money for this unpaid restaurant order (a charge on a stay) been taken already? Then it can't simply be removed. */
+export function orderPaid(t) {
+  if (t.type !== 'charge' || !t.stay_id) return false;
+  return owed(t.stay_id).res_due < t.amount;
+}
 
 /** Open 12-hour stays, newest first (for the map, the front desk and conflict checks). */
 export const activeStays = () =>
@@ -299,7 +307,7 @@ function sheet(shiftId) {
 // ---- staff (for paying daily wages from a list)
 
 // ---- routes
-export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden, bookedGuests }) {
+export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden, bookedGuests, assertNoOpenBill }) {
   const canSee = (user) => can(user, 'shift') || can(user, 'checkinout') || can(user, 'finance');
   const money = (v, name) => int(v, name, { min: 0, def: 0 });
 
@@ -719,6 +727,7 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
   route('POST', '/api/stays/:id/checkout', 'checkinout', ({ params, body, user }) => tx(() => {
     const s = stayById(int(params.id, 'id'));
     if (s.status !== 'in') throw new HttpError(400, 'Qonaq artıq çıxış edib.');
+    assertNoOpenBill('stay_id', s.id);
     const paid = payment(body);
     if (paid.cash + paid.pos + paid.transfer > 0) {
       requireOpenShift(user);
@@ -739,6 +748,8 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     db.prepare(`UPDATE stays SET status = 'void', ended_at = COALESCE(ended_at, ?) WHERE id = ?`).run(nowStamp(), s.id);
     db.prepare(`UPDATE transactions SET voided = 1, voided_by = ?, voided_at = ? WHERE stay_id = ? AND voided = 0`)
       .run(who(user), nowStamp(), s.id);
+    db.prepare("UPDATE pos_checks SET status = 'void', reason = 'giriş ləğv edildi', closed_at = COALESCE(closed_at, ?), closed_by = COALESCE(closed_by, ?) WHERE stay_id = ? AND status != 'void'")
+      .run(nowStamp(), who(user), s.id);
     return stayById(s.id);
   }));
 
