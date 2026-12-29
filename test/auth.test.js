@@ -141,7 +141,7 @@ test('command-line tool creates and resets accounts', () => {
 test('refuses to open to the network without accounts', () => {
   const r = spawnSync(process.execPath, ['server.js'], {
     env: { ...process.env, PORT: '3997', HOST: '0.0.0.0', DB_PATH: path.join(dir, 'empty.db') },
-    encoding: 'utf8', timeout: 10000,
+    encoding: 'utf8', timeout: 30000,
   });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /staff account/);

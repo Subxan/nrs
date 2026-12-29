@@ -59,7 +59,7 @@ export function printBill(c, now, user) {
     <hr>${line('Məhsul', 'Ədəd', 'Cəmi')}<hr>
     ${c.lines.filter((l) => l.state !== 'void').map((l) => line(`${esc(l.name)}${l.qty === 100 ? '' : `<small>1 ədəd ${plain(l.price)}</small>`}`, QTY(l.qty), l.state === 'treat' ? 'ikram' : plain(lineSum(l)))).join('')}
     <hr>
-    ${c.discount ? row('Cəmi məbləğ', plain(c.gross)) + row(`Güzəşt${c.discount_pct ? ` ${c.discount_pct}%` : ''}`, `−${plain(c.discount)}`) : ''}
+    ${row('Cəmi məbləğ', plain(c.gross))}${row(`Güzəşt${c.discount_pct ? ` ${c.discount_pct}%` : ''}`, c.discount ? `−${plain(c.discount)}` : '0')}
     ${row('Ümumi məbləğ', money(c.total), 's-total')}
     ${c.unpaid ? row('Ödənməz', '') : paid.map(([l, v]) => row(l, plain(v))).join('')}
     ${paid.some(([l]) => l === 'Otağa yazılıb') ? '<div class="s-sign">Qonağın imzası</div>' : ''}

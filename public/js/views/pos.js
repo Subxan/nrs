@@ -56,7 +56,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'p' || !cur || !document.querySelector('.pos-screen')) return;
   e.preventDefault();
-  if (live(cur).length) printBill({ ...cur, ...sum(cur), closed_by: '' }, nowStamp(), duty()); else toast('Hesab boşdur', 'error');
+  document.querySelector('.pos-screen [data-do=print]').click();
 });
 
 export async function posPage(el, ctx) {
@@ -384,7 +384,12 @@ function saleScreen(el, { guests }) {
       const { pay } = cur; open(c); cur.pay = pay; draw();
       await printKitchen(cur, slip, nowStamp(), duty());
     },
-    print() { if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; } return printBill({ ...cur, ...sum(cur), closed_by: '' }, nowStamp(), duty()); },
+    async print() {
+      if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; }
+      // Written down first: the slip carries the bill's number, and what the guest is shown is in the database.
+      if (cur.dirty || !cur.rev) { const { pay } = cur; const c = await save(); open(c); cur.pay = pay; draw(); }
+      await printBill({ ...cur, ...sum(cur), closed_by: '' }, nowStamp(), duty());
+    },
     async unpaid() {
       if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; }
       const r = await askReason('Ödənməz hesab', 'Pul alınmayacaq, hesabatda ayrıca görünəcək.', ['İşçi yeməyi', 'Rəhbərin qonağı', 'Otelin hesabına']);
