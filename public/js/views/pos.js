@@ -14,6 +14,7 @@ const CUR = 'pos:cur';
 let cur = null; // the bill on the screen
 let onDuty = ''; // whose shift it is, for the slips
 const duty = () => onDuty || session.user?.username || '';
+let waiters = []; // people of the staff list whose role is waiter
 let ui = { cat: null, line: null, pad: '', q: '' };
 let menu = { categories: [], items: [] };
 const newUid = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -31,7 +32,7 @@ function restore() {
   try { const k = JSON.parse(sessionStorage.getItem(CUR)); if (k?.user === session.user?.id) cur = k.cur; } catch { /* nothing kept */ }
 }
 const start = (at) => {
-  cur = { uid: newUid(), rev: 0, id: null, status: 'open', place: '', stay_id: null, reservation_id: null, room_number: null, guest_name: '', persons: 1, note: '',
+  cur = { uid: newUid(), rev: 0, id: null, status: 'open', place: '', stay_id: null, reservation_id: null, room_number: null, guest_name: '', persons: 1, note: '', waiter_id: null, waiter: '',
     discount_pct: 0, discount_sum: 0, lines: [], pay: { cash: 0, card: 0, transfer: 0 }, dirty: false, ...at };
   ui = { cat: null, line: null, pad: '', q: '' };
 };
@@ -67,6 +68,7 @@ export async function posPage(el, ctx) {
   const [m, checks, shift] = await Promise.all([get('/pos/menu'), get('/pos/checks'), get('/shift/current')]);
   if (!ctx.isCurrent()) return;
   menu = m;
+  waiters = checks.waiters || [];
   onDuty = shift.open ? shift.shift?.opened_by || '' : '';
   const guests = [...(shift.in_house || []).map((g) => ({ ...g, key: 'stay_id' })), ...(shift.in_house_booked || []).map((g) => ({ ...g, key: 'reservation_id' }))]
     .sort((a, b) => String(a.room_number).localeCompare(String(b.room_number), 'az', { numeric: true }));
@@ -130,7 +132,7 @@ function places(el, { checks, guests, shift }) {
       <section class="card">
         <header class="card-head"><h2>${icon('receipt')} Açıq hesablar</h2><span class="count">${checks.open.length}</span></header>
         ${checks.open.length ? `<div class="pos-places">${checks.open.map((c) => `<button type="button" class="pos-place open" data-open="${esc(c.uid)}">
-          <strong>${esc(place(c))}</strong><span>${esc(c.guest_name || '')}${c.guest_name ? ' · ' : ''}${timeOf(c.opened_at)}${c.pending ? ' · gözləyir' : ''}</span><b>${money(sum(c).total)}</b></button>`).join('')}</div>` : empty('Açıq hesab yoxdur')}
+          <strong>${esc(place(c))}</strong><span>${esc(c.guest_name || '')}${c.guest_name ? ' · ' : ''}${timeOf(c.opened_at)}${c.waiter ? ` · ${esc(c.waiter)}` : ''}${c.pending ? ' · gözləyir' : ''}</span><b>${money(sum(c).total)}</b></button>`).join('')}</div>` : empty('Açıq hesab yoxdur')}
       </section>
       <section class="card">
         <header class="card-head"><h2>${icon('check')} Bu növbədə bağlananlar</h2><span class="count">${checks.closed.length}</span></header>
@@ -142,22 +144,21 @@ function places(el, { checks, guests, shift }) {
       </section>
     </div>`;
   const go = () => { keep(); redraw(); };
+  const begin = async (at) => { const w = await askWaiter(); if (w) { start({ ...at, ...w }); go(); } };
   el.querySelector('[data-printer]').addEventListener('click', printerForm);
-  el.querySelector('[data-walk]').addEventListener('click', () => { start({}); go(); });
+  el.querySelector('[data-walk]').addEventListener('click', () => begin({}));
   el.querySelectorAll('[data-guest]').forEach((b) => b.addEventListener('click', () => {
     const g = guests[b.dataset.guest];
     // The room has an open bill already: go on with it.
     const c = checks.open.find((x) => x[g.key] === g.id);
-    if (c) open(c); else start({ [g.key]: g.id, room_number: g.room_number, guest_name: g.guest_name, persons: g.persons || 1 });
-    go();
+    if (c) { open(c); go(); } else begin({ [g.key]: g.id, room_number: g.room_number, guest_name: g.guest_name, persons: g.persons || 1 });
   }));
   el.querySelector('[data-table]').addEventListener('submit', (e) => {
     e.preventDefault();
     const v = e.target.place.value.trim();
     if (!v) { e.target.place.focus(); return; }
     const c = checks.open.find((x) => !x.room_number && x.place.toLocaleLowerCase('az') === v.toLocaleLowerCase('az'));
-    if (c) open(c); else start({ place: v });
-    go();
+    if (c) { open(c); go(); } else begin({ place: v });
   });
   el.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => { open(checks.open.find((c) => c.uid === b.dataset.open)); go(); }));
   el.querySelectorAll('[data-print]').forEach((b) => b.addEventListener('click', () => { const c = checks.closed.find((x) => x.uid === b.dataset.print); printBill({ ...c, ...sum(c), closed_by: '' }, nowStamp(), duty()); }));
@@ -173,7 +174,7 @@ function places(el, { checks, guests, shift }) {
 async function save(more = {}) {
   const lines = cur.lines.map(({ uid, item_id, name, category, price, qty, note, state, reason, sent }) => ({ uid, item_id, name, category, price, qty, note, state, reason, sent }));
   const body = { uid: cur.uid, rev: cur.rev, place: cur.place, stay_id: cur.stay_id, reservation_id: cur.reservation_id, persons: cur.persons, note: cur.note,
-    discount_pct: cur.discount_pct, discount_sum: cur.discount_sum, lines, label: place(cur), ...more };
+    discount_pct: cur.discount_pct, discount_sum: cur.discount_sum, waiter_id: cur.waiter_id || null, waiter: cur.waiter || '', lines, label: place(cur), ...more };
   try {
     const r = await post('/pos/checks', body);
     if (r.queued) return { ...cur, rev: cur.rev + 1, lines: cur.lines.map((l) => ({ ...l, at: l.at || nowStamp() })), ...sum(cur) };
@@ -188,6 +189,23 @@ async function save(more = {}) {
     }
     throw e;
   }
+}
+
+/** Whose table it is: { waiter_id, waiter }, or null when the window was closed. One waiter (or none) isn't asked about. */
+function askWaiter(change) {
+  if (!change && waiters.length < 2) return { waiter_id: waiters[0]?.id ?? null, waiter: waiters[0]?.name ?? '' };
+  return new Promise((resolve) => {
+    let out = null;
+    openModal({ title: change ? 'Ofisiantı dəyiş' : 'Ofisiant kimdir?', icon: 'user', subtitle: 'Adı çekdə yazılacaq',
+      body: `<div class="pos-places">${[...waiters, { id: '', name: 'Ofisiantsız' }].map((w) => `<button type="button" class="pos-place ${change && (cur.waiter_id || '') === w.id ? 'walk' : ''}" data-w="${w.id}"><strong>${esc(w.name)}</strong></button>`).join('')}</div>`,
+      onMount(m, close) {
+        m.querySelectorAll('[data-w]').forEach((b) => b.addEventListener('click', () => {
+          const w = waiters.find((x) => String(x.id) === b.dataset.w);
+          out = { waiter_id: w?.id ?? null, waiter: w?.name ?? '' }; close();
+        }));
+      },
+      onClose: () => resolve(out) });
+  });
 }
 
 function askReason(title, question, chips) {
@@ -223,7 +241,7 @@ function saleScreen(el, { guests }) {
         <button type="button" class="btn pos-m" data-pay="transfer">${icon('phone')} Köçürmə</button>
       </aside>
       <section class="pos-bill">
-        <header><div><h1 data-place></h1><p class="muted" data-sub></p></div><button type="button" class="btn" data-do="leave">${icon('back')} Çıxış</button></header>
+        <header><div><h1 data-place></h1><p class="muted" data-sub></p></div><div class="btn-row"><button type="button" class="btn" data-do="waiter" title="Ofisiantı dəyiş">${icon('user')} <span data-waiter></span></button><button type="button" class="btn" data-do="leave">${icon('back')} Çıxış</button></div></header>
         <div class="pos-lines" data-lines></div>
         <div class="pos-sums" data-sums></div>
         <div class="pos-acts">
@@ -255,6 +273,8 @@ function saleScreen(el, { guests }) {
     $('[data-display]').textContent = ui.pad || '0';
     $('[data-place]').textContent = place(cur);
     $('[data-sub]').textContent = [cur.guest_name, cur.id && `№ ${cur.id}`, cur.note].filter(Boolean).join(' · ');
+    $('[data-do=waiter]').hidden = !waiters.length && !cur.waiter;
+    $('[data-waiter]').textContent = cur.waiter || 'Ofisiant';
     $('[data-lines]').innerHTML = cur.lines.length ? cur.lines.map((l) => `
       <div class="pos-row"><button type="button" class="pos-line ${l.uid === ui.line ? 'on' : ''} ${l.state}" data-line="${esc(l.uid)}" ${l.state === 'void' ? 'disabled' : ''}>
         <span class="q">${QTY(l.qty)}</span><span class="n">${esc(l.name)}${l.sent ? ` <i title="Mətbəxə verilib">${icon('check')}</i>` : ''}
@@ -389,6 +409,10 @@ function saleScreen(el, { guests }) {
       // Written down first: the slip carries the bill's number, and what the guest is shown is in the database.
       if (cur.dirty || !cur.rev) { const { pay } = cur; const c = await save(); open(c); cur.pay = pay; draw(); }
       await printBill({ ...cur, ...sum(cur), closed_by: '' }, nowStamp(), duty());
+    },
+    async waiter() {
+      const w = await askWaiter(true);
+      if (w && cur && (w.waiter_id || null) !== (cur.waiter_id || null)) { Object.assign(cur, w, { dirty: true }); draw(); }
     },
     async unpaid() {
       if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; }
@@ -557,6 +581,7 @@ async function reportTab(el, ctx) {
   const odd = [
     ...r.lines.map((l) => ({ ...l, html: `${what(l)} · ${QTY(l.qty)} × ${esc(l.name)}` })),
     ...r.discounts.map((d) => ({ ...d, html: `endirim${d.pct ? ` ${d.pct}%` : ''}` })),
+    ...r.moves.map((d) => ({ ...d, html: `ofisiant dəyişib: ${esc(d.from)} → ${esc(d.to || 'ofisiantsız')}` })),
     ...r.unpaid.map((d) => ({ ...d, html: 'ödənməz hesab' })), ...r.cancelled.map((d) => ({ ...d, html: '<span class="neg">hesab ləğv edilib</span>' })),
   ].sort((a, b) => b.at.localeCompare(a.at));
   const stat = (label, v, em = '') => `<div class="stat"><span>${label}</span><strong class="money">${v}</strong><em>${em}</em></div>`;
@@ -568,10 +593,13 @@ async function reportTab(el, ctx) {
         ${stat('Satış', money(r.total), `${r.checks} hesab`)}${stat('Nağd', money(r.paid.cash))}${stat('POS terminal', money(r.paid.card), r.paid.transfer ? `köçürmə ${money(r.paid.transfer)}` : '')}
         ${stat('Otağa yazılıb', money(r.paid.room), 'pulu çıxışda')}${stat('Endirim', money(r.discount), `endirimsiz ${money(r.gross)}`)}
       </section>
+      ${r.waiters.some((w) => w.name) ? `<section class="card"><header class="card-head"><h2>Ofisiantlar</h2></header>
+        <div class="table-wrap"><table class="table"><thead><tr><th>Ofisiant</th><th class="num">Hesab</th><th class="num">Satış</th></tr></thead>
+          <tbody>${r.waiters.map((w) => `<tr><td>${w.name ? esc(w.name) : '<span class="muted">Ofisiantsız</span>'}</td><td class="num">${w.checks}</td><td class="num strong">${money(w.sum)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
       <section class="card"><header class="card-head"><h2>Məhsullar</h2><span class="count">${r.items.length}</span></header>
         ${r.items.length ? `<div class="table-wrap"><table class="table" data-page><thead><tr><th>Məhsul</th><th>Kateqoriya</th><th class="num">Miqdar</th><th class="num">Məbləğ</th></tr></thead>
           <tbody>${r.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="muted">${esc(i.category)}</td><td class="num">${QTY(i.qty)}</td><td class="num strong">${money(i.sum)}</td></tr>`).join('')}</tbody></table></div>` : empty('Bu dövrdə satış yoxdur')}</section>
-      <section class="card"><header class="card-head"><h2>Endirim, ikram, silinmə</h2><span class="count">${odd.length}</span></header>
+      <section class="card"><header class="card-head"><h2>Endirim, ikram, silinmə, dəyişiklik</h2><span class="count">${odd.length}</span></header>
         ${odd.length ? `<div class="table-wrap"><table class="table" data-page><thead><tr><th>Vaxt</th><th>Hesab</th><th>Nə</th><th>Səbəb</th><th>Kim</th><th class="num">Məbləğ</th></tr></thead>
           <tbody>${odd.map((x) => `<tr><td class="nowrap">${at(x)}</td><td>№ ${x.check_no}</td><td>${x.html}</td><td>${esc(x.reason || '')}</td><td>${esc(personName(x.by))}</td><td class="num">${money(x.sum)}</td></tr>`).join('')}</tbody></table></div>` : empty('Yoxdur')}</section>
     </div>`;

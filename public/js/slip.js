@@ -48,6 +48,7 @@ const when = (s) => `${s.slice(8, 10)}.${s.slice(5, 7)}.${s.slice(0, 4)} ${s.sli
 const row = (label, v, cls = '') => `<div class="s-row ${cls}"><span>${esc(label)}</span><span>${v}</span></div>`;
 const head = (c, at, by) => `${row(`Tarix ${when(at)}`, c.id ? `Çek № ${c.id}` : '')}
   ${by ? `<div>Növbədə: ${esc(personName(by))}</div>` : ''}
+  ${c.waiter ? `<div>Ofisiant: ${esc(c.waiter)}</div>` : ''}
   <div>${c.room_number ? `Otaq № ${esc(c.room_number)}` : esc(c.place || 'Otaqsız satış')}</div>`;
 
 export function printBill(c, now, user) {

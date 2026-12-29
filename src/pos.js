@@ -8,6 +8,7 @@ import { HttpError, str, int, date, nowStamp, isLate } from './util.js';
 import { can } from './auth.js';
 import { billTotal, billText, lineSum } from '../public/js/posMath.js';
 import { RESTAURANT, requireOpenShift, assertOnDuty, currentShiftId, orderPaid } from './shifts.js';
+import { foldName } from './staff.js';
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS menu_categories (
@@ -61,7 +62,18 @@ CREATE TABLE IF NOT EXISTS pos_lines (
   by         TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_pos_lines_check ON pos_lines(check_id);
+CREATE TABLE IF NOT EXISTS pos_waiter_moves (
+  id INTEGER PRIMARY KEY, check_id INTEGER NOT NULL REFERENCES pos_checks(id),
+  from_name TEXT NOT NULL, to_name TEXT NOT NULL, at TEXT NOT NULL, by TEXT NOT NULL DEFAULT ''
+);
 `);
+// Whose table it is. The name is kept on the bill: it stays right when the person leaves the staff list.
+if (!db.prepare('PRAGMA table_info(pos_checks)').all().some((c) => c.name === 'waiter')) {
+  db.exec("ALTER TABLE pos_checks ADD COLUMN waiter_id INTEGER; ALTER TABLE pos_checks ADD COLUMN waiter TEXT NOT NULL DEFAULT '';");
+}
+/** The people of the staff list whose role is waiter, however it is spelled ("Ofisiant", "ofisant", "Baş offisiant"). */
+const waiters = () => db.prepare('SELECT id, name, role FROM staff WHERE active = 1 ORDER BY name').all()
+  .filter((s) => /of[a-z]{0,6}ant|garson|waiter/.test(foldName(s.role))).map(({ id, name }) => ({ id, name }));
 
 // The groups of the hotel's present POS; the products are written on the "Menyu" tab.
 const CATEGORIES = ['Səhər yeməyi', 'Kabablar', 'İsti yeməklər', 'Soyuq qəlyanaltılar', 'Məzələr', 'Sular və çay', 'Enerji içkiləri',
@@ -216,6 +228,7 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
     maySee(user);
     const shift = currentShiftId();
     return {
+      waiters: waiters(),
       open: db.prepare("SELECT * FROM pos_checks WHERE status = 'open' ORDER BY id").all().map(full),
       closed: shift ? db.prepare("SELECT * FROM pos_checks WHERE status = 'closed' AND shift_id = ? ORDER BY closed_at DESC, id DESC LIMIT 100").all(shift).map(full) : [],
     };
@@ -292,6 +305,18 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
   }
   const placeOf = (c) => { const f = full(c); return f.room_number ? `Otaq ${f.room_number}` : c.place; };
 
+  /** [id, name] for the bill. Not sent (a page opened before waiters came): as it was. */
+  function waiterOf(body, c) {
+    if (body.waiter_id === undefined) return [c?.waiter_id ?? null, c?.waiter ?? ''];
+    if (!body.waiter_id) return [null, ''];
+    const id = int(body.waiter_id, 'Ofisiant', { min: 1 });
+    if (id === c?.waiter_id) return [id, c.waiter];
+    const w = waiters().find((x) => x.id === id);
+    if (w) return [id, w.name];
+    if (isLate()) return [id, str(body.waiter, 80)]; // written without internet, taken off the list meanwhile
+    throw new HttpError(400, 'Bu ofisiant siyahıda yoxdur. Başqasını seçin.');
+  }
+
   // Opens, changes, closes ({ close }) or cancels ({ cancel: reason }) a bill.
   route('POST', '/api/pos/checks', 'shift', ({ body, user }) => tx(() => {
     const uid = uidOf(body.uid);
@@ -305,12 +330,14 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
     if (stay_id && stay_id !== c?.stay_id && db.prepare('SELECT status FROM stays WHERE id = ?').get(stay_id)?.status !== 'in' && !isLate()) throw new HttpError(400, 'Bu qonaq oteldə deyil.');
     if (reservation_id && reservation_id !== c?.reservation_id && db.prepare('SELECT status FROM reservations WHERE id = ?').get(reservation_id)?.status !== 'checked_in' && !isLate()) throw new HttpError(400, 'Bu qonaq oteldə deyil.');
     const pct = int(body.discount_pct, 'Endirim', { min: 0, max: 100, def: 0 });
-    const f = [str(body.place, 40), stay_id, reservation_id, int(body.persons, 'Nəfər', { min: 1, max: 99, def: 1 }), str(body.note, 200), pct, pct ? 0 : int(body.discount_sum, 'Endirim', { min: 0, def: 0 })];
+    const f = [str(body.place, 40), stay_id, reservation_id, int(body.persons, 'Nəfər', { min: 1, max: 99, def: 1 }), str(body.note, 200), pct, pct ? 0 : int(body.discount_sum, 'Endirim', { min: 0, def: 0 }), ...waiterOf(body, c)];
     if (!c) {
-      db.prepare(`INSERT INTO pos_checks(place, stay_id, reservation_id, persons, note, discount_pct, discount_sum, uid, opened_at, opened_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      db.prepare(`INSERT INTO pos_checks(place, stay_id, reservation_id, persons, note, discount_pct, discount_sum, waiter_id, waiter, uid, opened_at, opened_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(...f, uid, nowStamp(), who(user));
     } else {
-      db.prepare('UPDATE pos_checks SET place = ?, stay_id = ?, reservation_id = ?, persons = ?, note = ?, discount_pct = ?, discount_sum = ?, rev = rev + 1 WHERE id = ?').run(...f, c.id);
+      const to = f.at(-1);
+      if (c.waiter && to !== c.waiter) db.prepare('INSERT INTO pos_waiter_moves(check_id, from_name, to_name, at, by) VALUES (?, ?, ?, ?, ?)').run(c.id, c.waiter, to, nowStamp(), who(user));
+      db.prepare('UPDATE pos_checks SET place = ?, stay_id = ?, reservation_id = ?, persons = ?, note = ?, discount_pct = ?, discount_sum = ?, waiter_id = ?, waiter = ?, rev = rev + 1 WHERE id = ?').run(...f, c.id);
     }
     c = bill(uid);
     writeLines(c, body.lines, user);
@@ -342,8 +369,8 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
     });
     if (!take.length) throw new HttpError(400, 'Ayrılacaq sətirləri seçin');
     if (take.reduce((a, x) => a + x.qty, 0) >= lines.reduce((a, l) => a + l.qty, 0)) throw new HttpError(400, 'Köhnə hesabda da bir şey qalmalıdır');
-    const id = Number(db.prepare(`INSERT INTO pos_checks(uid, place, stay_id, reservation_id, persons, discount_pct, opened_at, opened_by) VALUES (?, ?, ?, ?, 1, ?, ?, ?)`)
-      .run(uid, c.place, c.stay_id, c.reservation_id, c.discount_pct, nowStamp(), who(user)).lastInsertRowid);
+    const id = Number(db.prepare(`INSERT INTO pos_checks(uid, place, stay_id, reservation_id, persons, discount_pct, waiter_id, waiter, opened_at, opened_by) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`)
+      .run(uid, c.place, c.stay_id, c.reservation_id, c.discount_pct, c.waiter_id, c.waiter, nowStamp(), who(user)).lastInsertRowid);
     take.forEach(({ l, qty }, n) => {
       if (qty === l.qty) { db.prepare('UPDATE pos_lines SET check_id = ? WHERE uid = ?').run(id, l.uid); return; }
       db.prepare('UPDATE pos_lines SET qty = qty - ? WHERE uid = ?').run(qty, l.uid);
@@ -386,12 +413,22 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
       x.qty += l.qty; x.sum += lineSum(l);
       items.set(k, x);
     }
+    const byWaiter = new Map();
+    for (const c of sold) {
+      const k = c.waiter; // not the id: a deleted person's id can come to somebody new
+      const x = byWaiter.get(k) || { name: k, checks: 0, sum: 0 };
+      x.checks++; x.sum += c.total;
+      byWaiter.set(k, x);
+    }
     const odd = db.prepare(`SELECT l.*, c.id AS check_no FROM pos_lines l JOIN pos_checks c ON c.id = l.check_id
       WHERE l.at >= ? AND l.at <= ? AND (l.state != 'ok' OR (l.menu_price IS NOT NULL AND l.menu_price != l.price)) ORDER BY l.at DESC LIMIT 500`).all(...range);
     return {
       checks: sold.length, gross: sum(sold, (c) => c.gross), discount: sum(sold, (c) => c.discount), total: sum(sold, (c) => c.total),
       paid: { cash: sum(sold, (c) => c.paid.cash), card: sum(sold, (c) => c.paid.card), transfer: sum(sold, (c) => c.paid.transfer), room: sum(sold, (c) => c.paid.room) },
       items: [...items.values()].sort((a, b) => b.sum - a.sum),
+      waiters: [...byWaiter.values()].sort((a, b) => b.sum - a.sum),
+      moves: db.prepare('SELECT m.*, m.check_id AS check_no FROM pos_waiter_moves m WHERE at >= ? AND at <= ? ORDER BY id DESC LIMIT 500').all(...range)
+        .map((m) => ({ check_no: m.check_no, at: m.at, by: m.by, from: m.from_name, to: m.to_name, sum: full(db.prepare('SELECT * FROM pos_checks WHERE id = ?').get(m.check_id)).total })),
       lines: odd.map((l) => ({ check_no: l.check_no, at: l.at, by: l.by, name: l.name, qty: l.qty, price: l.price, menu_price: l.menu_price, state: l.state, reason: l.reason, sum: lineSum(l) })),
       discounts: sold.filter((c) => c.discount).map((c) => ({ check_no: c.id, at: c.closed_at, by: c.closed_by, pct: c.discount_pct, sum: c.discount })),
       unpaid: checks.filter((c) => c.unpaid).map((c) => ({ check_no: c.id, at: c.closed_at, by: c.closed_by, reason: c.reason, sum: c.total })),

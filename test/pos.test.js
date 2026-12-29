@@ -222,6 +222,31 @@ test('voiding a stay takes its restaurant bills along', async () => {
   assert.ok(!ok(await anna.get('/pos/checks')).open.some((x) => x.uid === c.uid));
 });
 
+test('the waiter of a bill: chosen from the staff list, kept by a split, handed over with a trace, counted in the report', async () => {
+  for (const [name, role] of [['Əli', 'Ofisiant'], ['Vəli', 'baş offisant'], ['Rəna', 'Ofis işçisi']]) ok(await boss.post('/staff', { name, role, daily_wage: 0 }));
+  const list = ok(await anna.get('/pos/checks')).waiters;
+  assert.deepEqual(list.map((w) => w.name).sort(), ['Vəli', 'Əli'].sort());
+  const [ali, vali] = ['Əli', 'Vəli'].map((n) => list.find((w) => w.name === n));
+  const c = ok(await send({ place: 'Masa 8', waiter_id: ali.id, lines: [line('Mərci şorbası', 200)] }));
+  assert.equal(c.waiter, 'Əli');
+  assert.equal((await send({ place: 'Masa 9', waiter_id: 99999, lines: [line('Mərci şorbası')] })).status, 400);
+  const { waiter_id, waiter, ...old } = c; // a page from before waiters doesn't send one
+  const c2 = ok(await again(old, {}));
+  assert.equal(c2.waiter, 'Əli');
+  const { from, to } = ok(await anna.post(`/pos/checks/${c.uid}/split`, { rev: c2.rev, new_uid: id(), lines: [{ uid: c2.lines[0].uid, qty: 100 }] }));
+  assert.equal(to.waiter, 'Əli');
+  const moved = ok(await again(from, { waiter_id: vali.id }));
+  assert.equal(moved.waiter, 'Vəli');
+  ok(await boss.del(`/staff/${vali.id}`));
+  const paid = ok(await again(moved, { close: { total: moved.total, cash: moved.total } }));
+  assert.equal(paid.waiter, 'Vəli', 'the name stays when the person is off the list');
+  ok(await again(to, { close: { total: to.total, cash: to.total } }));
+  const r = ok(await boss.get(`/pos/report?from=${day()}&to=${day()}`));
+  assert.deepEqual(r.waiters.filter((w) => w.name).map((w) => [w.name, w.checks, w.sum]).sort(), [['Vəli', 1, 350], ['Əli', 1, 350]].sort());
+  assert.equal(r.waiters.reduce((a, w) => a + w.sum, 0), r.total);
+  assert.deepEqual(r.moves.map((m) => [m.check_no, m.from, m.to]), [[c.id, 'Əli', 'Vəli']]);
+});
+
 // Last: it empties the menu the tests above sell from.
 test('a whole menu instead of the old one: categories by name, products not on the list go, bills keep theirs', async () => {
   const before = ok(await boss.get('/pos/checks')).closed.length;
