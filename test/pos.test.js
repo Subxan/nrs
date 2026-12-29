@@ -222,6 +222,17 @@ test('voiding a stay takes its restaurant bills along', async () => {
   assert.ok(!ok(await anna.get('/pos/checks')).open.some((x) => x.uid === c.uid));
 });
 
+test('where the orders of a category are printed: as in the old POS first, changed by finance', async () => {
+  const at = (m, name) => m.categories.find((c) => c.name === name);
+  const m = ok(await anna.get('/pos/menu'));
+  assert.deepEqual(['Kabablar', 'Məzələr', 'Sular və çay', 'Spirtli içkilər', 'Marojna'].map((n) => at(m, n).station), ['kitchen', 'kitchen', 'bar', 'bar', '']);
+  const c = at(m, 'Məzələr');
+  assert.equal((await anna.put(`/pos/menu/categories/${c.id}`, { name: c.name, station: 'bar' })).status, 403);
+  assert.equal((await boss.put(`/pos/menu/categories/${c.id}`, { name: c.name, station: 'x' })).status, 400);
+  assert.equal(at(ok(await boss.put(`/pos/menu/categories/${c.id}`, { name: c.name, station: 'bar' })), 'Məzələr').station, 'bar');
+  assert.equal(at(ok(await boss.put(`/pos/menu/categories/${c.id}`, { name: c.name })), 'Məzələr').station, 'bar', 'not sent: as it was');
+});
+
 test('the waiter of a bill: chosen from the staff list, kept by a split, handed over with a trace, counted in the report', async () => {
   for (const [name, role] of [['Əli', 'Ofisiant'], ['Vəli', 'baş offisant'], ['Rəna', 'Ofis işçisi']]) ok(await boss.post('/staff', { name, role, daily_wage: 0 }));
   const list = ok(await anna.get('/pos/checks')).waiters;

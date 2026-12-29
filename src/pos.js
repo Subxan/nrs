@@ -96,6 +96,14 @@ if (!db.prepare("SELECT 1 FROM settings WHERE key = 'pos_menu_v1'").get()) {
   CATEGORIES.forEach((c, i) => ins.run(c, i));
   db.prepare("INSERT INTO settings(key, value) VALUES ('pos_menu_v1', '1')").run();
 }
+// Where a category's orders are printed: the kitchen, the bar, or nowhere (''). First as the hotel's old POS had it.
+const STATIONS = ['kitchen', 'bar', ''];
+if (!db.prepare('PRAGMA table_info(menu_categories)').all().some((c) => c.name === 'station')) {
+  db.exec("ALTER TABLE menu_categories ADD COLUMN station TEXT NOT NULL DEFAULT 'kitchen'");
+  const set = db.prepare('UPDATE menu_categories SET station = ? WHERE name = ?');
+  for (const c of ['Sular və çay', 'Enerji içkiləri', 'Spirtli içkilər', 'Bar extra']) set.run('bar', c);
+  for (const c of ['Servis (qab seti)', 'Marojna']) set.run('', c);
+}
 
 const UID = /^[0-9a-f]{16,40}(-\d+)?$/;
 const uidOf = (v) => { if (typeof v !== 'string' || !UID.test(v)) throw new HttpError(400, 'Hesabın nömrəsi düzgün deyil'); return v; };
@@ -138,17 +146,19 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
     return i;
   };
   const named = (v) => { const s = str(v, 80); if (!s) throw new HttpError(400, 'Adını yazın'); return s; };
+  const stationOf = (v, was) => { if (v === undefined) return was; if (!STATIONS.includes(v)) throw new HttpError(400, 'Sifarişin gedəcəyi yer düzgün deyil'); return v; };
   const last = (table) => db.prepare(`SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM ${table}`).get().n;
   const addItem = (category_id, name, price, open = 0) => db.prepare('INSERT INTO menu_items(category_id, name, price, open_price, sort) VALUES (?, ?, ?, ?, ?)')
     .run(category_id, name, price, open, last('menu_items'));
 
   route('GET', '/api/pos/menu', 'any', ({ user }) => { maySee(user); return menu(); });
   route('POST', '/api/pos/menu/categories', 'finance', ({ body }) => {
-    db.prepare('INSERT INTO menu_categories(name, sort) VALUES (?, ?)').run(named(body.name), last('menu_categories'));
+    db.prepare('INSERT INTO menu_categories(name, station, sort) VALUES (?, ?, ?)').run(named(body.name), stationOf(body.station, 'kitchen'), last('menu_categories'));
     return menu();
   });
   route('PUT', '/api/pos/menu/categories/:id', 'finance', ({ params, body }) => {
-    db.prepare('UPDATE menu_categories SET name = ? WHERE id = ?').run(named(body.name), category(params.id).id);
+    const c = category(params.id);
+    db.prepare('UPDATE menu_categories SET name = ?, station = ? WHERE id = ?').run(named(body.name), stationOf(body.station, c.station), c.id);
     return menu();
   });
   route('DELETE', '/api/pos/menu/categories/:id', 'finance', ({ params }) => {

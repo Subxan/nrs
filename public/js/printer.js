@@ -8,6 +8,10 @@ const DOTS = { 80: 576, 58: 384 }; // printable dots across the paper, 8 to a mi
 
 export const directPrinter = () => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } };
 export const setDirectPrinter = (name) => { try { if (name) localStorage.setItem(KEY, name); else localStorage.removeItem(KEY); } catch { /* private mode */ } };
+// Orders go to the kitchen's or the bar's own printer when this computer has one chosen, otherwise to the receipt printer.
+export const ownPrinter = (station) => { try { return localStorage.getItem(`${KEY}:${station}`) || ''; } catch { return ''; } };
+export const setOwnPrinter = (station, name) => { try { if (name) localStorage.setItem(`${KEY}:${station}`, name); else localStorage.removeItem(`${KEY}:${station}`); } catch { /* private mode */ } };
+export const stationPrinter = (station) => ownPrinter(station) || directPrinter();
 
 export class NoHelper extends Error {}
 

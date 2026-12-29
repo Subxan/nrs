@@ -7,10 +7,11 @@ import { esc, money, toCents, fromCents, can, session, settings, openModal, conf
 import { icon } from '../icons.js';
 import { changed } from '../actions.js';
 import { billTotal, lineSum, parseMenu, QTY } from '../posMath.js';
-import { printBill, printKitchen, printTrial } from '../slip.js';
-import { directPrinter, setDirectPrinter, helperPrinters, downloadHelper } from '../printer.js';
+import { printBill, printOrder, printTrial } from '../slip.js';
+import { directPrinter, setDirectPrinter, ownPrinter, setOwnPrinter, stationPrinter, helperPrinters, downloadHelper } from '../printer.js';
 
 const CUR = 'pos:cur';
+const STATIONS = { kitchen: 'Mətbəx', bar: 'Bar', '': 'Çap olunmur' }; // where a category's orders are printed
 let cur = null; // the bill on the screen
 let onDuty = ''; // whose shift it is, for the slips
 const duty = () => onDuty || session.user?.username || '';
@@ -83,31 +84,41 @@ const tabs = (on) => (can('finance') ? `<div class="seg" role="tablist">${[['', 
   .filter((t) => t[3]).map(([q, label, k]) => `<a href="#/pos${q}" class="${k === on ? 'on' : ''}" role="tab">${label}</a>`).join('')}</div>` : '');
 const redraw = () => window.dispatchEvent(new Event('data-changed'));
 
-/** This computer's receipt printer: the helper program, the printer, a trial slip. */
+/** This computer's printers: the helper program, the receipt, kitchen and bar printers, trial slips. */
 function printerForm() {
-  const now = directPrinter();
-  openModal({ title: 'Çek printeri', icon: 'printer', subtitle: now ? `Bu kompüterdə çek birbaşa "${now}" printerinə gedir` : 'Bu kompüterdə çek Chrome-un çap pəncərəsi ilə çıxır',
+  const now = { receipt: directPrinter(), kitchen: ownPrinter('kitchen'), bar: ownPrinter('bar') };
+  const LABELS = { receipt: 'Çek printeri', kitchen: 'Mətbəx printeri', bar: 'Bar printeri' };
+  const GUESS = { receipt: /kassa|xp-|xprinter|pos-?\d/i, kitchen: /m[eə]tb[eə]x|mutfak|kitchen|kuxn/i, bar: /^bar\b/i };
+  const none = (k) => (k === 'receipt' ? 'seçilməyib' : 'ayrıca printer yoxdur, çek printerindən çıxsın');
+  const list = (k, names, on) => `<option value="">${none(k)}</option>${options(Object.fromEntries(names.map((n) => [n, n])), on)}`;
+  openModal({ title: 'Printerlər', icon: 'printer', subtitle: now.receipt ? `Bu kompüterdə çek birbaşa "${now.receipt}" printerinə gedir` : 'Bu kompüterdə çek Chrome-un çap pəncərəsi ilə çıxır',
     body: `<form class="form"><p>1. Çap köməkçisini yükləyin və açın. Bu kompüterdə bir dəfə etmək kifayətdir.</p>
       <div class="btn-row"><button type="button" class="btn" data-helper>${icon('download')} Köməkçini yüklə</button></div>
-      <p>2. Printeri seçin. Chrome icazə soruşsa, icazə verin.</p>
+      <p>2. Printerləri seçin. Chrome icazə soruşsa, icazə verin.</p>
       <div class="btn-row"><button type="button" class="btn" data-list>Printerləri göstər</button></div>
-      <label class="field"><span>Printer</span><select name="printer">${now ? options({ [now]: now }, now) : '<option value="">seçilməyib</option>'}</select></label>
+      ${Object.entries(LABELS).map(([k, l]) => `<label class="field"><span>${l}</span><select name="${k}">${list(k, now[k] ? [now[k]] : [], now[k])}</select></label>`).join('')}
       <div class="form-error" hidden></div>
-      <footer class="modal-foot">${now ? '<button type="button" class="btn" data-off>Birbaşa çapı söndür</button>' : ''}<button type="submit" class="btn primary">Sınaq çeki çap et</button></footer></form>`,
+      <footer class="modal-foot">${now.receipt ? '<button type="button" class="btn" data-off>Birbaşa çapı söndür</button>' : ''}<button type="submit" class="btn primary">Yadda saxla və sınaq çap et</button></footer></form>`,
     onMount(m, close) {
       const f = m.querySelector('form');
       m.querySelector('[data-helper]').addEventListener('click', () => downloadHelper().catch((e) => toast(e.message, 'error')));
-      m.querySelector('[data-off]')?.addEventListener('click', () => { setDirectPrinter(''); close(); toast('Çek yenə Chrome-un pəncərəsi ilə çap olunacaq'); });
+      m.querySelector('[data-off]')?.addEventListener('click', () => { setDirectPrinter(''); setOwnPrinter('kitchen', ''); setOwnPrinter('bar', ''); close(); toast('Çek yenə Chrome-un pəncərəsi ilə çap olunacaq'); });
       m.querySelector('[data-list]').addEventListener('click', async () => {
         try {
           const names = await helperPrinters();
-          f.printer.innerHTML = options(Object.fromEntries(names.map((n) => [n, n])), now || names.find((n) => /kassa|xp-|xprinter|pos-?\d/i.test(n)) || names[0]);
+          for (const k of Object.keys(LABELS)) f[k].innerHTML = list(k, names, f[k].value || names.find((n) => GUESS[k].test(n)) || (k === 'receipt' ? names[0] : ''));
         } catch (e) { toast(e.message, 'error'); }
       });
       handleForm(f, async (v) => {
-        if (!v.printer) throw new Error('Əvvəlcə "Printerləri göstər" basıb printeri seçin');
-        await printTrial(v.printer);
-        setDirectPrinter(v.printer); close(); toast('Sınaq çeki göndərildi. Bundan sonra "Hesab" birbaşa çap edəcək');
+        if (!v.receipt) throw new Error('Əvvəlcə "Printerləri göstər" basıb çek printerini seçin');
+        // One that doesn't answer doesn't keep the others from being saved.
+        const bad = [];
+        for (const k of Object.keys(LABELS)) {
+          if (v[k]) try { await printTrial(v[k], LABELS[k]); } catch (e) { bad.push(`${LABELS[k]}: ${e.message}`); continue; }
+          if (k === 'receipt') setDirectPrinter(v[k]); else setOwnPrinter(k, v[k]);
+        }
+        if (bad.length) throw new Error(bad.join(' '));
+        close(); toast('Yadda saxlanıldı. Seçilən hər printerdən sınaq çeki çıxmalıdır');
       });
     } });
 }
@@ -118,7 +129,7 @@ function places(el, { checks, guests, shift }) {
   const paidText = (c) => (c.unpaid ? 'ödənməz' : [...Object.entries(SHIFT_METHODS).map(([m, l]) => c.paid[m] && `${l} ${money(c.paid[m])}`), c.paid.room && `otağa ${money(c.paid.room)}`].filter(Boolean).join(' · '));
   el.innerHTML = `
     <div class="page">
-      <header class="page-head"><div><h1>Restoran</h1></div><div class="btn-row"><button type="button" class="btn small" data-printer>${icon('printer')} Çek printeri</button>${tabs('sale')}</div></header>
+      <header class="page-head"><div><h1>Restoran</h1></div><div class="btn-row"><button type="button" class="btn small" data-printer>${icon('printer')} Printerlər</button>${tabs('sale')}</div></header>
       ${ready ? '' : `<div class="alert warn">${icon('alert')}<div><strong>Növbə sizdə açıq deyil</strong><div>Sifariş yazmaq olar, pul almaq üçün əvvəlcə <a href="#/shift">növbəni açın</a>.</div></div></div>`}
       ${menu.items.length ? '' : `<div class="alert warn">${icon('info')}<div><strong>Menyu boşdur</strong><div>${can('finance') ? 'Məhsulları <a href="#/pos?tab=menu">Menyu</a> bölməsində yazın.' : 'Məhsulları menecer "Menyu" bölməsində yazmalıdır.'}</div></div></div>`}
       <section class="card">
@@ -275,12 +286,13 @@ function saleScreen(el, { guests }) {
     $('[data-sub]').textContent = [cur.guest_name, cur.id && `№ ${cur.id}`, cur.note].filter(Boolean).join(' · ');
     $('[data-do=waiter]').hidden = !waiters.length && !cur.waiter;
     $('[data-waiter]').textContent = cur.waiter || 'Ofisiant';
-    $('[data-lines]').innerHTML = cur.lines.length ? cur.lines.map((l) => `
-      <div class="pos-row"><button type="button" class="pos-line ${l.uid === ui.line ? 'on' : ''} ${l.state}" data-line="${esc(l.uid)}" ${l.state === 'void' ? 'disabled' : ''}>
+    // What was taken off isn't shown here; the report has it.
+    $('[data-lines]').innerHTML = live(cur).length ? live(cur).map((l) => `
+      <div class="pos-row"><button type="button" class="pos-line ${l.uid === ui.line ? 'on' : ''} ${l.state}" data-line="${esc(l.uid)}">
         <span class="q">${QTY(l.qty)}</span><span class="n">${esc(l.name)}${l.sent ? ` <i title="Mətbəxə verilib">${icon('check')}</i>` : ''}
-          ${l.note || l.state !== 'ok' ? `<em>${esc([l.state === 'treat' && 'ikram', l.state === 'void' && 'silinib', l.reason, l.note].filter(Boolean).join(' · '))}</em>` : ''}</span>
-        <span class="p">${l.state === 'ok' ? cellMoney(lineSum(l)) : '—'}</span></button>${l.state === 'void' ? ''
-          : `<button type="button" class="pos-less" data-less="${esc(l.uid)}" title="Birini azalt" aria-label="${esc(l.name)}: birini azalt">${icon('minus')}</button>`}</div>`).join('') : '<p class="muted pos-hint">Sağdan məhsul seçin. Əvvəl rəqəm yığsanız, o qədər əlavə olunar.</p>';
+          ${l.note || l.state !== 'ok' ? `<em>${esc([l.state === 'treat' && 'ikram', l.reason, l.note].filter(Boolean).join(' · '))}</em>` : ''}</span>
+        <span class="p">${l.state === 'ok' ? cellMoney(lineSum(l)) : '—'}</span></button>
+          <button type="button" class="pos-less" data-less="${esc(l.uid)}" title="Birini azalt" aria-label="${esc(l.name)}: birini azalt">${icon('minus')}</button></div>`).join('') : '<p class="muted pos-hint">Sağdan məhsul seçin. Əvvəl rəqəm yığsanız, o qədər əlavə olunar.</p>';
     const row = (label, v, cls = '', x = '') => `<div class="${cls}"><span>${label}</span><span>${v}${x}</span></div>`;
     $('[data-sums]').innerHTML = `${t.discount ? row('Cəm', money(t.gross)) + row(`Endirim${cur.discount_pct ? ` ${cur.discount_pct}%` : ''}`, `−${money(t.discount)}`, 'neg') : ''}
       ${row('Yekun', money(t.total), 'total')}
@@ -395,14 +407,32 @@ function saleScreen(el, { guests }) {
       } });
     },
     async kitchen() {
-      const list = cur.lines.filter((l) => l.state !== 'void' && !l.sent);
-      if (!list.length) { toast('Mətbəxə yeni sifariş yoxdur', 'error'); return; }
-      const slip = structuredClone(list);
-      list.forEach((l) => { l.sent = 1; });
-      let c;
-      try { c = await save(); } catch (e) { list.forEach((l) => { l.sent = 0; }); throw e; }
-      const { pay } = cur; open(c); cur.pay = pay; draw();
-      await printKitchen(cur, slip, nowStamp(), duty());
+      const where = (l) => {
+        const id = menu.items.find((i) => i.id === l.item_id)?.category_id;
+        return (menu.categories.find((c) => (id ? c.id === id : c.name === l.category)) || {}).station ?? 'kitchen';
+      };
+      const fresh = cur.lines.filter((l) => l.state !== 'void' && !l.sent);
+      const jobs = new Map(); // printer → what it gets
+      for (const l of fresh) {
+        const s = where(l);
+        if (!s) continue;
+        const p = stationPrinter(s);
+        if (!jobs.has(p)) jobs.set(p, { names: new Set(), lines: [] });
+        const j = jobs.get(p); j.names.add(STATIONS[s].toLocaleUpperCase('az')); j.lines.push(structuredClone(l));
+      }
+      if (!jobs.size) { toast(fresh.length ? 'Bu məhsullar mətbəxə və bara göndərilmir' : 'Mətbəxə yeni sifariş yoxdur', 'error'); return; }
+      const put = async () => { const { pay } = cur; const c = await save(); open(c); cur.pay = pay; draw(); };
+      if (cur.dirty || !cur.rev) await put(); // the slip carries the bill's number
+      const given = new Set(); const names = []; const bad = [];
+      for (const [printer, j] of jobs) {
+        const name = [...j.names].join(' + ');
+        try { await printOrder(cur, name, j.lines, nowStamp(), duty(), printer); j.lines.forEach((l) => given.add(l.uid)); names.push(name); } catch (e) { bad.push(`${name}: ${e.message}`); }
+      }
+      if (bad.length) toast(`${bad.join('. ')}. Bu sifariş verilmədi, düzəldib yenidən basın.`, 'error');
+      if (!given.size) return;
+      cur.lines.forEach((l) => { if (given.has(l.uid)) l.sent = 1; });
+      await put();
+      if (!jobs.has('')) toast(`Sifariş göndərildi: ${names.join(', ')}`);
     },
     async print() {
       if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; }
@@ -510,9 +540,9 @@ async function menuTab(el, ctx) {
       <div class="pos-menu-edit">
         <section class="card"><header class="card-head"><h2>Kateqoriyalar</h2><span class="spacer"></span><button class="btn small" data-cat-new>${icon('plus')} Yeni</button></header>
           <ul class="list">${menu.categories.map((c, n) => `<li class="${c.id === cat?.id ? 'on' : ''}"><button type="button" class="link-name grow" data-cat="${c.id}">${esc(c.name)}</button>
-            <span class="muted">${menu.items.filter((i) => i.category_id === c.id).length}</span>${n ? `<button class="icon-btn" data-up="category:${c.id}" title="Yuxarı" aria-label="${esc(c.name)}: yuxarı">${icon('chevron')}</button>` : ''}</li>`).join('')}</ul></section>
+            <span class="muted">${STATIONS[c.station]} · ${menu.items.filter((i) => i.category_id === c.id).length}</span>${n ? `<button class="icon-btn" data-up="category:${c.id}" title="Yuxarı" aria-label="${esc(c.name)}: yuxarı">${icon('chevron')}</button>` : ''}</li>`).join('')}</ul></section>
         <section class="card">${cat ? `<header class="card-head"><h2>${esc(cat.name)}</h2><span class="count">${items.length}</span><span class="spacer"></span>
-            <button class="btn small ghost" data-cat-edit>Adını dəyiş</button><button class="btn small" data-paste>Siyahı yapışdır</button><button class="btn small primary" data-new>${icon('plus')} Məhsul</button></header>
+            <button class="btn small ghost" data-cat-edit>Düzəliş</button><button class="btn small" data-paste>Siyahı yapışdır</button><button class="btn small primary" data-new>${icon('plus')} Məhsul</button></header>
           ${items.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Məhsul</th><th class="num">Qiymət</th><th>Satışda</th><th></th></tr></thead><tbody>${items.map((i, n) => `<tr class="${i.active ? '' : 'muted'}">
             <td>${esc(i.name)}</td><td class="num">${i.open_price && !i.price ? 'satışda yazılır' : money(i.price)}</td>
             <td><button class="btn small ghost" data-active="${i.id}">${i.active ? 'var' : 'bitib'}</button></td>
@@ -521,7 +551,8 @@ async function menuTab(el, ctx) {
       </div>
     </div>`;
   const run = async (fn, text) => { try { const r = await fn(); if (text) toast(text); changed(); return r; } catch (e) { toast(e.message, 'error'); return null; } };
-  const catForm = (c) => openModal({ title: c ? 'Kateqoriya' : 'Yeni kateqoriya', body: `<form class="form"><label class="field"><span>Adı *</span><input name="name" maxlength="80" required value="${esc(c?.name || '')}"></label><div class="form-error" hidden></div>
+  const catForm = (c) => openModal({ title: c ? 'Kateqoriya' : 'Yeni kateqoriya', body: `<form class="form"><label class="field"><span>Adı *</span><input name="name" maxlength="80" required value="${esc(c?.name || '')}"></label>
+    <label class="field"><span>Sifariş hansı printerə getsin</span><select name="station">${options(STATIONS, c?.station ?? 'kitchen')}</select></label><div class="form-error" hidden></div>
     <footer class="modal-foot">${c ? '<button type="button" class="btn danger-ghost" data-rm>Sil</button>' : ''}<button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Yadda saxla</button></footer></form>`,
   onMount(m, close) {
     handleForm(m.querySelector('form'), async (v) => { if (c) await put(`/pos/menu/categories/${c.id}`, v); else await post('/pos/menu/categories', v); close(); changed(); });

@@ -15,9 +15,9 @@ function put(html) {
   return el;
 }
 
-async function print(html) {
+async function print(html, direct = true) {
   const el = put(html);
-  if (directPrinter()) {
+  if (direct && directPrinter()) {
     try { await printDirect(el, paper()); el.remove(); toast('Çek printerə göndərildi'); return; } catch (e) {
       toast(e.message, 'error');
       if (!(e instanceof NoHelper)) { el.remove(); return; } // the printer's own trouble: another window wouldn't help
@@ -37,8 +37,8 @@ async function print(html) {
 }
 
 /** A short trial slip; throws when it can't be printed. */
-export async function printTrial(printer) {
-  const el = put(`<div class="s-title">${title()}</div><hr><div class="s-row"><span>Sınaq çeki</span><span>ə ğ ı ö ü ş ç ₼</span></div><hr>`);
+export async function printTrial(printer, name) {
+  const el = put(`<div class="s-title">${title()}</div><hr><div class="s-row"><span>Sınaq: ${esc(name)}</span><span>ə ğ ı ö ü ş ç ₼</span></div><hr>`);
   try { await printDirect(el, paper(), printer); } finally { el.remove(); }
 }
 
@@ -58,7 +58,7 @@ export function printBill(c, now, user) {
     ${settings.receipt_phone ? `<div>Tel: ${esc(settings.receipt_phone)}</div>` : ''}
     ${head(c, c.closed_at || now, c.closed_by || user)}
     <hr>${line('Məhsul', 'Ədəd', 'Cəmi')}<hr>
-    ${c.lines.filter((l) => l.state !== 'void').map((l) => line(`${esc(l.name)}${l.qty === 100 ? '' : `<small>1 ədəd ${plain(l.price)}</small>`}`, QTY(l.qty), l.state === 'treat' ? 'ikram' : plain(lineSum(l)))).join('')}
+    ${c.lines.filter((l) => l.state !== 'void').map((l) => line(esc(l.name), QTY(l.qty), l.state === 'treat' ? 'ikram' : plain(lineSum(l)))).join('')}
     <hr>
     ${row('Cəmi məbləğ', plain(c.gross))}${row(`Güzəşt${c.discount_pct ? ` ${c.discount_pct}%` : ''}`, c.discount ? `−${plain(c.discount)}` : '0')}
     ${row('Ümumi məbləğ', money(c.total), 's-total')}
@@ -67,8 +67,12 @@ export function printBill(c, now, user) {
     ${settings.receipt_note ? `<div class="s-note">${esc(settings.receipt_note)}</div>` : ''}`);
 }
 
-export function printKitchen(c, lines, now, user) {
-  print(`<div class="s-title">MƏTBƏX</div>${head(c, now, user)}<hr>
+/** An order for the kitchen or the bar. With a printer named it throws when that doesn't take it, so the order isn't taken for given. */
+export async function printOrder(c, name, lines, now, user, printer) {
+  const html = `<div class="s-title">${esc(name)}</div>${head(c, now, user)}<hr>
     ${lines.map((l) => `<div class="s-dish">${QTY(l.qty)} × ${esc(l.name)}${l.note ? `<em>${esc(l.note)}</em>` : ''}</div>`).join('')}
-    ${c.note ? `<hr><div class="s-dish">${esc(c.note)}</div>` : ''}`);
+    ${c.note ? `<hr><div class="s-dish">${esc(c.note)}</div>` : ''}`;
+  if (!printer) { await print(html, false); return; }
+  const el = put(html);
+  try { await printDirect(el, paper(), printer); } finally { el.remove(); }
 }

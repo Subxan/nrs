@@ -1129,7 +1129,6 @@ body.net-bar-on:has(.pos-screen) .alert-stack { bottom: 60px; }
 .pos-line em { display: block; font-style: normal; font-size: 12px; color: var(--ink-3); }
 .pos-line .ico { width: 13px; height: 13px; color: var(--pos); }
 .pos-line.on { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.pos-line.void { text-decoration: line-through; color: var(--ink-3); }
 .pos-sums > div { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px; font-variant-numeric: tabular-nums; }
 .pos-sums .total { font-size: 22px; font-weight: 700; }
 .pos-sums .icon-btn { margin-left: 4px; }
@@ -1163,7 +1162,7 @@ body.net-bar-on:has(.pos-screen) .alert-stack { bottom: 60px; }
 .s-row { display: flex; justify-content: space-between; gap: 8px; }
 .s-row span:last-child { white-space: nowrap; }
 .s-line { display: grid; grid-template-columns: 1fr 3.2em 4.6em; gap: 4px; margin: 2px 0; overflow-wrap: anywhere; }
-.s-line span:nth-child(n+2) { text-align: right; } .s-line small { display: block; font-size: 11px; }
+.s-line span:nth-child(n+2) { text-align: right; }
 .s-total { font-size: 16px; font-weight: 700; } .w58 .s-total { font-size: 13px; }
 .s-dish { font-size: 17px; font-weight: 700; margin: 4px 0; } .s-dish em { display: block; font-size: 13px; }
 .s-sign { margin-top: 30px; border-top: 1px solid #000; text-align: center; }
