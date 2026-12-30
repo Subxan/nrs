@@ -1,6 +1,7 @@
 // A waiter's order from the phone, instead of the notebook: it goes on the guest's or the table's open bill at once, and
 // reception sees it arrive (public/js/alerts.js) until somebody has looked at it. Nothing is printed. The waiter sends
 // products and quantities only: prices are the menu's, and money is taken on the sales screen as before.
+import crypto from 'node:crypto';
 import { db, tx } from './db.js';
 import { HttpError, str, int, cents, nowStamp } from './util.js';
 import { can } from './auth.js';
@@ -15,16 +16,45 @@ CREATE TABLE IF NOT EXISTS pos_orders (
 );
 CREATE INDEX IF NOT EXISTS idx_pos_orders_new ON pos_orders(seen_at, check_id);
 CREATE INDEX IF NOT EXISTS idx_pos_lines_order ON pos_lines(order_id);
+CREATE TABLE IF NOT EXISTS pos_requests (
+  id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES pos_orders(id), line_uid TEXT NOT NULL,
+  was_qty INTEGER NOT NULL, was_note TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '', done_at TEXT, done_by TEXT, result TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_pos_requests_order ON pos_requests(order_id);
 `);
+// pos_requests: what a waiter wanted changed after sending (qty 0 = taken off). result: '' waiting, 'ok', 'no', 'old' (asked anew).
+if (!db.prepare('PRAGMA table_info(pos_orders)').all().some((c) => c.name === 'ready_at')) db.exec('ALTER TABLE pos_orders ADD COLUMN ready_at TEXT; ALTER TABLE pos_orders ADD COLUMN ready_by TEXT;');
+// bill_state: '' | 'asked' (the waiter wants the bill printed) | 'given' (reception has printed it).
+if (!db.prepare('PRAGMA table_info(pos_checks)').all().some((c) => c.name === 'bill_state')) {
+  db.exec("ALTER TABLE pos_checks ADD COLUMN bill_state TEXT NOT NULL DEFAULT ''; ALTER TABLE pos_checks ADD COLUMN bill_at TEXT; ALTER TABLE pos_checks ADD COLUMN bill_by TEXT;");
+}
 
 const UID = /^[0-9a-f]{16,40}$/;
 const placeName = (c) => (c.room_number ? `Otaq ${c.room_number}` : c.place || 'Otaqsız');
 /** An order with its bill's place and its lines as they are now. */
 function shape(o) {
   const c = full(db.prepare('SELECT * FROM pos_checks WHERE id = ?').get(o.check_id));
-  return { uid: o.uid, at: o.at, by: o.by, waiter: o.waiter, note: o.note, seen_at: o.seen_at, check_uid: c.uid, check_status: c.status, place: placeName(c),
-    lines: db.prepare('SELECT uid, name, qty, price, note, state FROM pos_lines WHERE order_id = ? ORDER BY check_id, pos').all(o.id) };
+  const lines = db.prepare(`SELECT l.uid, l.name, l.qty, l.price, l.note, l.state, l.sent_qty, COALESCE(i.station, n.station, 'kitchen') AS station
+    FROM pos_lines l LEFT JOIN (SELECT m.id, k.station FROM menu_items m JOIN menu_categories k ON k.id = m.category_id) i ON i.id = l.item_id
+      LEFT JOIN (SELECT name, MAX(station) AS station FROM menu_categories GROUP BY name) n ON n.name = l.category
+    WHERE l.order_id = ? ORDER BY l.check_id, l.pos`).all(o.id);
+  return { uid: o.uid, at: o.at, by: o.by, waiter: o.waiter, note: o.note, seen_at: o.seen_at, ready_at: o.ready_at, check_uid: c.uid, check_status: c.status, place: placeName(c),
+    status: statusOf(o, c, lines), lines: lines.map(({ station, sent_qty, ...l }) => l) };
 }
+/** How far an order is: sent → seen (taken in) → printed (the kitchen and the bar have it) → ready; or closed, gone. */
+function statusOf(o, c, lines) {
+  const live = lines.filter((l) => l.state !== 'void');
+  if (!live.length || c.status === 'void') return 'gone';
+  if (c.status === 'closed') return 'closed';
+  if (o.ready_at) return 'ready';
+  const told = live.filter((l) => l.station);
+  if (told.length && told.every((l) => l.sent_qty >= l.qty)) return 'printed';
+  return o.seen_at ? 'seen' : 'sent';
+}
+/** What was asked to be changed in an order, the newest of each line. */
+const requestsOf = (o) => db.prepare(`SELECT r.id, r.line_uid, r.was_qty, r.was_note, r.qty, r.note, r.at, r.done_at, r.result, l.name FROM pos_requests r JOIN pos_lines l ON l.uid = r.line_uid
+  WHERE r.order_id = ? AND r.result != 'old' ORDER BY r.id`).all(o.id);
 const unseen = () => db.prepare(`SELECT o.* FROM pos_orders o JOIN pos_checks c ON c.id = o.check_id WHERE o.seen_at IS NULL AND c.status = 'open' ORDER BY o.id`).all()
   .map(shape).filter((o) => o.lines.some((l) => l.state !== 'void'));
 const text = (o) => o.lines.filter((l) => l.state !== 'void').map((l) => `${l.qty === 100 ? '' : `${String(l.qty / 100).replace('.', ',')} × `}${l.name}`).join(', ');
@@ -55,10 +85,22 @@ export function registerOrderRoutes({ route, who, forbidden }) {
     return {
       rooms, items, categories: db.prepare('SELECT id, name FROM menu_categories ORDER BY sort, id').all().filter((c) => used.has(c.id)),
       open: db.prepare("SELECT * FROM pos_checks WHERE status = 'open' ORDER BY id DESC").all().map(full).map((c) => ({ uid: c.uid, place: placeName(c), stay_id: c.stay_id, reservation_id: c.reservation_id,
-        waiter: c.waiter, total: c.total, lines: c.lines.filter((l) => l.state !== 'void').map(({ name, qty, note }) => ({ name, qty, note })) })),
-      mine: db.prepare('SELECT * FROM pos_orders WHERE by = ? AND at > ? ORDER BY id DESC LIMIT 30').all(who(user), addHours(nowStamp(), -16)).map(shape),
+        waiter: c.waiter, total: c.total, bill_state: c.bill_state, bill_at: c.bill_at, lines: c.lines.filter((l) => l.state !== 'void').map(({ name, qty, note }) => ({ name, qty, note })) })),
+      mine: db.prepare('SELECT * FROM pos_orders WHERE by = ? AND at > ? ORDER BY id DESC LIMIT 30').all(who(user), addHours(nowStamp(), -16)).map((o) => ({ ...shape(o), requests: requestsOf(o) })),
+      // What is ordered most, for the first tab of the menu; tables waiters have served lately.
+      often: db.prepare("SELECT item_id FROM pos_lines WHERE state != 'void' AND at > ? AND item_id IS NOT NULL GROUP BY item_id ORDER BY COUNT(*) DESC, item_id LIMIT 30")
+        .all(addHours(nowStamp(), -24 * 30)).map((x) => x.item_id).filter((id) => items.some((i) => i.id === id)).slice(0, 12),
+      tables: recentTables(),
     };
   });
+
+  const foldPlace = (s) => s.toLocaleLowerCase('az').replace(/\s+/g, ' ');
+  function recentTables() {
+    const out = new Map();
+    for (const { place } of db.prepare(`SELECT c.place FROM pos_orders o JOIN pos_checks c ON c.id = o.check_id
+      WHERE c.stay_id IS NULL AND c.reservation_id IS NULL AND c.place != '' AND o.at > ? ORDER BY o.id DESC LIMIT 200`).all(addHours(nowStamp(), -24 * 14))) if (!out.has(foldPlace(place))) out.set(foldPlace(place), place);
+    return [...out.values()].slice(0, 12).sort((a, b) => a.localeCompare(b, 'az', { numeric: true }));
+  }
 
   /** The open bill this order belongs on, or null. */
   function billOf(body, place) {
@@ -79,8 +121,7 @@ export function registerOrderRoutes({ route, who, forbidden }) {
       return at('reservation_id', id);
     }
     if (!place) throw new HttpError(400, 'Otağı və ya masanı seçin');
-    const fold = (s) => s.toLocaleLowerCase('az').replace(/\s+/g, ' ');
-    return db.prepare("SELECT * FROM pos_checks WHERE status = 'open' AND stay_id IS NULL AND reservation_id IS NULL ORDER BY id DESC").all().find((c) => fold(c.place) === fold(place)) || null;
+    return db.prepare("SELECT * FROM pos_checks WHERE status = 'open' AND stay_id IS NULL AND reservation_id IS NULL ORDER BY id DESC").all().find((c) => foldPlace(c.place) === foldPlace(place)) || null;
   }
 
   route('POST', '/api/orders', 'any', ({ body, user }) => tx(() => {
@@ -100,7 +141,7 @@ export function registerOrderRoutes({ route, who, forbidden }) {
         .run(body.uid, body.stay_id || body.reservation_id ? '' : place, body.stay_id || null, body.stay_id ? null : body.reservation_id || null,
           ...(staff && waiters().some((w) => w.id === staff.id) ? [staff.id, name] : [null, can(user, 'shift') ? '' : name]), now, who(user)).lastInsertRowid;
       c = db.prepare('SELECT * FROM pos_checks WHERE id = ?').get(id);
-    } else db.prepare('UPDATE pos_checks SET rev = rev + 1 WHERE id = ?').run(c.id);
+    } else db.prepare("UPDATE pos_checks SET rev = rev + 1, bill_state = '' WHERE id = ?").run(c.id); // a bill asked for before is no longer the whole
     const orderId = db.prepare('INSERT INTO pos_orders(uid, check_id, at, by, waiter, note) VALUES (?, ?, ?, ?, ?, ?)')
       .run(body.uid, c.id, now, who(user), name, str(body.note, 200)).lastInsertRowid;
     const from = db.prepare('SELECT COALESCE(MAX(pos), -1) + 1 AS n FROM pos_lines WHERE check_id = ?').get(c.id).n;
@@ -131,6 +172,92 @@ export function registerOrderRoutes({ route, who, forbidden }) {
     if (empty) db.prepare("UPDATE pos_checks SET status = 'void', reason = 'ofisiant geri götürdü', closed_at = ?, closed_by = ? WHERE id = ?").run(nowStamp(), who(user), c.id);
     return shape(o);
   }));
+
+  /** Writes a waiter's change into the bill. What the kitchen was told stays on the line, so the next slip says the difference. */
+  function apply(r, user) {
+    const l = db.prepare('SELECT * FROM pos_lines WHERE uid = ?').get(r.line_uid);
+    const c = db.prepare('SELECT * FROM pos_checks WHERE id = ?').get(l.check_id);
+    if (c.status !== 'open') throw new HttpError(409, 'Bu hesab artıq bağlanıb.', 'check_closed');
+    if (l.state === 'void') throw new HttpError(409, 'Bu məhsul artıq hesabda yoxdur.', 'line_gone');
+    const copy = (more) => {
+      const row = { ...l, uid: crypto.randomBytes(16).toString('hex'), at: nowStamp(), by: who(user), sent: 0, sent_qty: 0, ...more };
+      const cols = Object.keys(row);
+      db.prepare(`INSERT INTO pos_lines(${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...Object.values(row));
+    };
+    const off = (reason) => db.prepare("UPDATE pos_lines SET state = 'void', reason = ?, by = ? WHERE uid = ?").run(reason, who(user), l.uid);
+    if (!r.qty) off('ofisiant ləğv etdi');
+    else if (r.note !== l.note && l.sent_qty) { copy({ qty: r.qty, note: r.note }); off('ofisiant dəyişdi'); } // made another way: the old one is called off
+    else {
+      db.prepare('UPDATE pos_lines SET qty = ?, note = ? WHERE uid = ?').run(r.qty, r.note, l.uid);
+      if (r.qty < l.qty) copy({ qty: l.qty - r.qty, note: '', state: 'void', reason: 'ofisiant azaltdı' });
+    }
+    db.prepare("UPDATE pos_checks SET rev = rev + 1, bill_state = '' WHERE id = ?").run(c.id);
+    db.prepare('UPDATE pos_orders SET ready_at = NULL WHERE id = ? AND ready_at IS NOT NULL AND ? > ?').run(r.order_id, r.qty, l.qty);
+    // Nothing left and the kitchen was told nothing: the bill goes too. Otherwise the desk still has a slip to print.
+    if (!db.prepare("SELECT 1 FROM pos_lines WHERE check_id = ? AND (state != 'void' OR sent_qty > 0)").get(c.id)) {
+      db.prepare("UPDATE pos_checks SET status = 'void', reason = 'ofisiant ləğv etdi', closed_at = ?, closed_by = ? WHERE id = ?").run(nowStamp(), who(user), c.id);
+    }
+  }
+  const settle = (r, result, user) => db.prepare('UPDATE pos_requests SET result = ?, done_at = ?, done_by = ? WHERE id = ?').run(result, nowStamp(), who(user), r.id);
+
+  // After sending: written at once while nobody has taken the order in, otherwise reception is asked. Both are kept.
+  route('POST', '/api/orders/:uid/request', 'any', ({ params, body, user }) => tx(() => {
+    mayOrder(user);
+    const o = db.prepare('SELECT * FROM pos_orders WHERE uid = ? AND by = ?').get(params.uid, who(user));
+    if (!o) throw new HttpError(404, 'Sifariş tapılmadı');
+    if (!Array.isArray(body.changes) || body.changes.length > 100) throw new HttpError(400, 'Yanlış məlumat formatı');
+    let n = 0;
+    const ask = o.seen_at || db.prepare('SELECT 1 FROM pos_lines WHERE order_id = ? AND sent_qty > 0').get(o.id);
+    for (const x of body.changes) {
+      const l = db.prepare("SELECT l.*, c.status FROM pos_lines l JOIN pos_checks c ON c.id = l.check_id WHERE l.uid = ? AND l.order_id = ? AND l.state != 'void'").get(str(x?.line, 60), o.id);
+      if (!l) throw new HttpError(409, 'Bu məhsul artıq hesabda yoxdur. Səhifəni yeniləyin.', 'line_gone');
+      if (l.status !== 'open') throw new HttpError(409, 'Bu hesab artıq bağlanıb.', 'check_closed');
+      const qty = int(x.qty, 'Miqdar', { min: 0, max: 100000 });
+      const note = x.note === undefined ? l.note : str(x.note, 120);
+      if (qty === l.qty && note === l.note) continue;
+      db.prepare("UPDATE pos_requests SET result = 'old' WHERE line_uid = ? AND result = ''").run(l.uid);
+      const id = db.prepare('INSERT INTO pos_requests(order_id, line_uid, was_qty, was_note, qty, note, at, by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(o.id, l.uid, l.qty, l.note, qty, note, nowStamp(), who(user)).lastInsertRowid;
+      const r = db.prepare('SELECT * FROM pos_requests WHERE id = ?').get(id);
+      if (!ask) { apply(r, user); settle(r, 'ok', user); }
+      n++;
+    }
+    if (!n) throw new HttpError(400, 'Heç nə dəyişdirilməyib');
+    return { applied: !ask };
+  }));
+
+  // What the desk has to do for the waiters: changes asked for, bills asked for, orders not brought out yet.
+  route('GET', '/api/orders/desk', 'shift', () => ({
+    requests: db.prepare(`SELECT r.id, r.at, r.qty, r.note, l.qty AS was_qty, l.note AS was_note, l.name, l.sent_qty > 0 AS sent, l.check_id, o.waiter FROM pos_requests r JOIN pos_orders o ON o.id = r.order_id
+      JOIN pos_lines l ON l.uid = r.line_uid JOIN pos_checks c ON c.id = l.check_id WHERE r.result = '' AND l.state != 'void' AND c.status = 'open' ORDER BY r.id`).all()
+      .map(({ check_id, ...r }) => { const c = full(db.prepare('SELECT * FROM pos_checks WHERE id = ?').get(check_id)); return { ...r, check_uid: c.uid, place: placeName(c) }; }),
+    bills: db.prepare("SELECT * FROM pos_checks WHERE status = 'open' AND bill_state = 'asked' ORDER BY bill_at").all().map(full).map((c) => ({ check_uid: c.uid, place: placeName(c), at: c.bill_at, by: c.bill_by, total: c.total })),
+    cooking: db.prepare("SELECT o.* FROM pos_orders o JOIN pos_checks c ON c.id = o.check_id WHERE c.status = 'open' AND o.ready_at IS NULL AND o.at > ? ORDER BY o.id").all(addHours(nowStamp(), -6)).map(shape)
+      .filter((o) => o.status === 'seen' || o.status === 'printed'),
+  }));
+  route('POST', '/api/orders/requests/:id', 'shift', ({ params, body, user }) => tx(() => {
+    const r = db.prepare('SELECT * FROM pos_requests WHERE id = ?').get(int(params.id, 'Sorğu', { min: 1 }));
+    if (!r) throw new HttpError(404, 'Sorğu tapılmadı');
+    if (r.result) throw new HttpError(409, 'Bu sorğuya artıq baxılıb.', 'request_done');
+    if (body.accept) apply(r, user);
+    settle(r, body.accept ? 'ok' : 'no', user);
+  }));
+  route('POST', '/api/orders/:uid/ready', 'shift', ({ params, user }) => {
+    const n = db.prepare('UPDATE pos_orders SET ready_at = ?, ready_by = ?, seen_at = COALESCE(seen_at, ?), seen_by = COALESCE(seen_by, ?) WHERE uid = ?').run(nowStamp(), who(user), nowStamp(), who(user), params.uid).changes;
+    if (!n) throw new HttpError(404, 'Sifariş tapılmadı');
+  });
+  // The guest wants to pay: the waiter asks, reception prints (given).
+  route('POST', '/api/orders/bill', 'any', ({ body, user }) => {
+    mayOrder(user);
+    const c = bill(body.check_uid);
+    if (c?.status !== 'open') throw new HttpError(409, 'Bu hesab artıq bağlanıb.', 'check_closed');
+    if (body.given) {
+      if (!can(user, 'shift')) throw forbidden();
+      db.prepare("UPDATE pos_checks SET bill_state = 'given', bill_at = ? WHERE id = ? AND bill_state = 'asked'").run(nowStamp(), c.id);
+      return;
+    }
+    if (!full(c).lines.some((l) => l.state !== 'void')) throw new HttpError(400, 'Hesab boşdur');
+    db.prepare("UPDATE pos_checks SET bill_state = 'asked', bill_at = ?, bill_by = ? WHERE id = ?").run(nowStamp(), who(user), c.id);
+  });
 
   route('GET', '/api/orders/new', 'shift', ({ query, user }) => (query.card && !atDesk(user) ? [] : unseen()));
   // Looked at: one order, or every order of a bill.

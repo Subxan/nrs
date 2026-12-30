@@ -3,6 +3,8 @@
 rem NRS cap komekcisi: prints the hotel program's receipts straight to the receipt printer of this computer.
 rem To remove it: close its window, delete the folder %LOCALAPPDATA%\NRS-Cap and "NRS cap" from the Startup folder.
 if not exist "%LOCALAPPDATA%\NRS-Cap" mkdir "%LOCALAPPDATA%\NRS-Cap"
+rem An older one that is still running makes room for this one.
+taskkill /f /fi "WINDOWTITLE eq NRS cap" >nul 2>nul
 copy /y "%~f0" "%LOCALAPPDATA%\NRS-Cap\nrs-cap.ps1" >nul
 start "NRS cap" /min powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\NRS-Cap\nrs-cap.ps1" -Startup
 echo.
@@ -22,8 +24,12 @@ $Me = $MyInvocation.MyCommand.Path
 
 Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Threading;
 public static class NrsRaw {
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
   class DocInfo { public string Name; public string Output; public string Type; }
@@ -35,6 +41,40 @@ public static class NrsRaw {
   [DllImport("winspool.drv", SetLastError = true)] static extern bool EndDocPrinter(IntPtr h);
   [DllImport("winspool.drv", SetLastError = true)] static extern bool ClosePrinter(IntPtr h);
   static void Need(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+  // A network printer without Windows' own driver: port 9100 takes the same bytes.
+  public static void SendTo(string ip, byte[] data) {
+    using (Socket s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)) {
+      IAsyncResult r = s.BeginConnect(new IPEndPoint(IPAddress.Parse(ip), 9100), null, null);
+      if (!r.AsyncWaitHandle.WaitOne(4000, false)) throw new Exception(ip + " cavab vermir");
+      s.EndConnect(r);
+      s.SendTimeout = 15000;
+      int at = 0;
+      while (at < data.Length) at += s.Send(data, at, data.Length - at, SocketFlags.None);
+      s.Shutdown(SocketShutdown.Send);
+      s.ReceiveTimeout = 3000;
+      try { byte[] b = new byte[256]; while (s.Receive(b) > 0) { } } catch (SocketException) { }
+    }
+  }
+  // Which addresses of this computer's own networks have a printer's port open. Nothing is sent to them.
+  public static string[] Find() {
+    List<string> found = new List<string>();
+    foreach (IPAddress me in Dns.GetHostAddresses(Dns.GetHostName())) {
+      byte[] b = me.GetAddressBytes();
+      if (b.Length != 4 || !(b[0] == 10 || (b[0] == 192 && b[1] == 168) || (b[0] == 172 && b[1] >= 16 && b[1] < 32))) continue;
+      List<Socket> all = new List<Socket>();
+      List<string> ips = new List<string>();
+      for (int n = 1; n < 255; n++) {
+        if (n == b[3]) continue;
+        string ip = b[0] + "." + b[1] + "." + b[2] + "." + n;
+        Socket s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        try { s.BeginConnect(new IPEndPoint(IPAddress.Parse(ip), 9100), null, null); } catch (SocketException) { }
+        all.Add(s); ips.Add(ip);
+      }
+      Thread.Sleep(4500); // Windows asks again after 1 and 3 seconds: a printer asleep, or one not spoken to before
+      for (int n = 0; n < all.Count; n++) { if (all[n].Connected && !found.Contains(ips[n])) found.Add(ips[n]); all[n].Close(); }
+    }
+    return found.ToArray();
+  }
   public static void Send(string printer, byte[] data, string output) {
     IntPtr h;
     Need(OpenPrinterW(printer, out h, IntPtr.Zero));
@@ -96,7 +136,17 @@ while ($listener.IsListening) {
       $h.Add('Access-Control-Allow-Private-Network', 'true')
       $ctx.Response.StatusCode = 204
     } elseif ($req.HttpMethod -eq 'GET' -and $req.Url.AbsolutePath -eq '/printers') {
-      Reply $ctx 200 ('{"printers":[' + (@(Get-WmiObject Win32_Printer | ForEach-Object { Quote $_.Name }) -join ',') + ']}')
+      $ip = @{}
+      try { Get-WmiObject Win32_TCPIPPrinterPort | ForEach-Object { $ip[$_.Name] = $_.HostAddress } } catch { }
+      $names = @(); $ports = @()
+      foreach ($p in @(Get-WmiObject Win32_Printer)) {
+        $names += (Quote $p.Name)
+        $at = $ip[[string]$p.PortName]; if (-not $at) { $at = $p.PortName }
+        $ports += (Quote $p.Name) + ':' + (Quote $at)
+      }
+      Reply $ctx 200 ('{"printers":[' + ($names -join ',') + '],"ports":{' + ($ports -join ',') + '}}')
+    } elseif ($req.HttpMethod -eq 'GET' -and $req.Url.AbsolutePath -eq '/find') {
+      Reply $ctx 200 ('{"found":[' + (@([NrsRaw]::Find() | ForEach-Object { Quote $_ }) -join ',') + ']}')
     } elseif ($req.HttpMethod -eq 'POST' -and $req.Url.AbsolutePath -eq '/print' -and $req.RawUrl -match '\?printer=([^&]+)$') {
       $printer = [Uri]::UnescapeDataString($Matches[1])
       if ($req.ContentLength64 -le 0 -or $req.ContentLength64 -gt $MaxBytes) { Reply $ctx 413 '{"error":"size"}'; continue }
@@ -104,7 +154,8 @@ while ($listener.IsListening) {
       $part = New-Object byte[] 65536
       while (($n = $req.InputStream.Read($part, 0, $part.Length)) -gt 0) { $body.Write($part, 0, $n) }
       $out = $null; if ($OutFile) { $out = $OutFile }
-      [NrsRaw]::Send($printer, $body.ToArray(), $out)
+      if ($printer -match '^ip:((10\.\d{1,3}|192\.168|172\.(1[6-9]|2\d|3[01]))(\.\d{1,3}){2})$') { [NrsRaw]::SendTo($Matches[1], $body.ToArray()) }
+      else { [NrsRaw]::Send($printer, $body.ToArray(), $out) }
       Write-Host "$(Get-Date -Format 'HH:mm:ss') $printer, $($body.Length) bytes"
       Reply $ctx 200 '{"ok":true}'
     } else { Reply $ctx 404 '{"error":"not found"}' }

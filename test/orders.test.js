@@ -96,6 +96,90 @@ test('an order while reception has the bill open is not lost under it', async ()
   assert.equal(ok(await anna.post('/pos/checks', { ...now, note: 'x' })).waiter, 'ali', 'whose table it is stays');
 });
 
+const screen = async (who = ali) => ok(await who.get('/orders/screen'));
+const desk = async () => ok(await anna.get('/orders/desk'));
+
+test('how far an order is: sent, taken in, printed, ready', async () => {
+  const o = ok(await order({ place: 'Masa 7' }, [{ item_id: priced(0).id, qty: 50 }]));
+  const state = async () => (await screen()).mine.find((x) => x.uid === o.uid).status;
+  assert.equal(await state(), 'sent');
+  ok(await anna.post('/orders/seen', { uid: o.uid }));
+  assert.equal(await state(), 'seen');
+  assert.ok((await desk()).cooking.some((x) => x.uid === o.uid));
+  const b = (await bills()).find((x) => x.place === 'Masa 7');
+  ok(await anna.post('/pos/checks', { ...b, lines: b.lines.map((l) => ({ ...l, sent: 1, sent_qty: l.qty })) }));
+  assert.equal(await state(), 'printed');
+  no(await ali.post(`/orders/${o.uid}/ready`), 403);
+  ok(await anna.post(`/orders/${o.uid}/ready`));
+  assert.equal(await state(), 'ready');
+  assert.equal((await desk()).cooking.some((x) => x.uid === o.uid), false);
+  const s = await screen();
+  assert.ok(s.often.includes(priced(0).id));
+  assert.ok(s.tables.includes('Masa 7'));
+});
+
+test('a change after sending: at once while nobody took it in, then only asked for', async () => {
+  const o = ok(await order({ place: 'Masa 8' }, [{ item_id: priced(0).id, qty: 200 }, { item_id: priced(1).id, qty: 100 }]));
+  const [a, c] = o.lines;
+  const ask = (changes, who = ali) => who.post(`/orders/${o.uid}/request`, { changes });
+  const open = async () => (await bills()).find((x) => x.place === 'Masa 8');
+  const live = (b) => b.lines.filter((l) => l.state !== 'void');
+  no(await ask([{ line: a.uid, qty: 100 }], veli), 404);
+  no(await ask([{ line: a.uid, qty: 200 }]), 400);
+  assert.equal(ok(await ask([{ line: a.uid, qty: 100, note: 'acısız' }])).applied, true);
+  let b = await open();
+  assert.deepEqual(live(b).map((l) => [l.qty, l.note]), [[100, 'acısız'], [100, '']]);
+  assert.equal(b.lines.length, 3, 'what was taken off stays in the report');
+  // The kitchen has it: reception is asked, and nothing changes until the answer.
+  ok(await anna.post('/pos/checks', { ...b, lines: b.lines.map((l) => ({ ...l, sent: 1, sent_qty: l.state === 'void' ? 0 : l.qty })) }));
+  ok(await anna.post('/orders/seen', { uid: o.uid }));
+  assert.equal(ok(await ask([{ line: c.uid, qty: 0 }])).applied, false);
+  assert.equal(live(await open()).length, 2);
+  let [r] = (await desk()).requests;
+  assert.deepEqual([r.place, r.qty, r.was_qty, r.sent], ['Masa 8', 0, 100, 1]);
+  no(await ali.post(`/orders/requests/${r.id}`, { accept: true }), 403);
+  ok(await anna.post(`/orders/requests/${r.id}`, { accept: false }));
+  assert.equal(live(await open()).length, 2);
+  assert.equal((await screen()).mine.find((x) => x.uid === o.uid).requests.at(-1).result, 'no');
+  // Asked twice: only the newer one waits. Accepted: off the bill, and the kitchen still has to hear of it.
+  ok(await ask([{ line: c.uid, qty: 300 }]));
+  ok(await ask([{ line: c.uid, qty: 0 }]));
+  assert.equal((await desk()).requests.length, 1);
+  [r] = (await desk()).requests;
+  ok(await anna.post(`/orders/requests/${r.id}`, { accept: true }));
+  no(await anna.post(`/orders/requests/${r.id}`, { accept: true }), 409, 'request_done');
+  b = await open();
+  assert.equal(b.lines.find((l) => l.uid === c.uid).state, 'void');
+  assert.equal(b.lines.find((l) => l.uid === c.uid).sent_qty, 100);
+  // Made another way: the printed line is called off and a new one stands.
+  ok(await ask([{ line: a.uid, qty: 100, note: 'acılı' }]));
+  ok(await anna.post(`/orders/requests/${(await desk()).requests[0].id}`, { accept: true }));
+  b = await open();
+  assert.deepEqual(live(b).map((l) => [l.qty, l.note, l.sent_qty]), [[100, 'acılı', 0]]);
+  assert.equal(b.total, priced(0).price);
+  // The new line belongs to the same order; the last one off leaves the bill open: a printed slip is to be called off.
+  const line = (await screen()).mine.find((x) => x.uid === o.uid).lines.find((l) => l.state !== 'void');
+  ok(await ask([{ line: line.uid, qty: 0 }]));
+  ok(await anna.post(`/orders/requests/${(await desk()).requests[0].id}`, { accept: true }));
+  assert.equal(live(await open()).length, 0);
+});
+
+test('the bill is asked for, printed, and asked anew after another order', async () => {
+  ok(await order({ place: 'Masa 9' }, [{ item_id: priced(0).id, qty: 100 }]));
+  const b = (await bills()).find((x) => x.place === 'Masa 9');
+  const state = async () => (await screen(veli)).open.find((x) => x.uid === b.uid).bill_state;
+  no(await hk.post('/orders/bill', { check_uid: b.uid }), 403);
+  ok(await ali.post('/orders/bill', { check_uid: b.uid }));
+  assert.equal(await state(), 'asked');
+  assert.deepEqual((await desk()).bills.map((x) => [x.place, x.total]), [['Masa 9', b.total]]);
+  no(await ali.post('/orders/bill', { check_uid: b.uid, given: true }), 403);
+  ok(await anna.post('/orders/bill', { check_uid: b.uid, given: true }));
+  assert.equal(await state(), 'given');
+  assert.equal((await desk()).bills.length, 0);
+  ok(await order({ check_uid: b.uid }, [{ item_id: priced(1).id, qty: 100 }]));
+  assert.equal(await state(), '');
+});
+
 test('refused with the reason: guest gone, bill closed, product off the menu, a price missing', async () => {
   no(await order({}, [{ item_id: priced(0).id, qty: 100 }]), 400);
   no(await order({ place: 'M' }, []), 400);

@@ -321,7 +321,7 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
       put.run(uid, c.id, n, was?.item_id ?? m?.id ?? null, was?.name ?? m?.name ?? named(x.name), was?.category ?? m?.category ?? str(x.category, 80), price,
         was ? was.menu_price : m && !m.open_price ? m.price : null, qty, str(x.note, 120), state, reason, sentQty || was?.sent ? 1 : 0, was?.at ?? now, who(user), sentQty);
       if (was && state !== 'void' && qty < was.qty) {
-        put.run(`${uid.slice(0, 32)}-${c.rev}${n}`, c.id, n, was.item_id, was.name, was.category, was.price, was.menu_price, was.qty - qty, '', 'void', 'miqdar azaldıldı', was.sent, now, who(user), 0);
+        put.run(`${uid.slice(0, 32)}-${c.rev}${String(n).padStart(3, '0')}`, c.id, n, was.item_id, was.name, was.category, was.price, was.menu_price, was.qty - qty, '', 'void', 'miqdar azaldıldı', was.sent, now, who(user), 0);
       }
     });
     for (const l of old.values()) {

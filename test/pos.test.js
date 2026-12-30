@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { billTotal, billText, parseList, parseMenu } from '../public/js/posMath.js';
-import { escpos, toBits, guessPrinter } from '../public/js/printer.js';
+import { escpos, toBits, guessPrinter, LAN_IP } from '../public/js/printer.js';
 
 const PORT = 3984;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-pos-'));
@@ -88,6 +88,8 @@ test('the kitchen\'s and the bar\'s printers are known by their names, never gue
   assert.deepEqual(['receipt', 'kitchen', 'bar'].map((k) => guessPrinter(k, names)), ['KASSA', 'METBEX', 'BAR']);
   assert.equal(guessPrinter('kitchen', ['KASSA', 'Mətbəx (köhnə)', 'METBEX']), '');
   assert.equal(guessPrinter('kitchen', ['KASSA']), '');
+  for (const ip of ['192.168.1.50', '10.0.0.9', '172.20.1.2']) assert.match(ip, LAN_IP);
+  for (const ip of ['8.8.8.8', '192.168.1', '192.168.1.300', '172.40.1.1', '127.0.0.1', 'METBEX']) assert.doesNotMatch(ip, LAN_IP);
 });
 
 test('the menu: the twelve groups are there; managers change it, reception only reads', async () => {
