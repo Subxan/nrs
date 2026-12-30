@@ -274,7 +274,7 @@ function places(el, { checks, guests, shift, orders = [] }) {
     await post(`/orders/requests/${id}`, { accept: true });
     if (!r?.sent) return;
     const c = (await get('/pos/checks')).open.find((x) => x.uid === r.check_uid);
-    if (c) { open(c); keep(); toast('Dəyişdirildi. Mətbəxə çek getsin deyə "Mətbəxə" basın'); }
+    if (c) { open(c); keep(); toast('Dəyişdirildi. Mətbəxə çek getsin deyə "Mətbəx / Bar" basın'); }
   });
   act('billprint', async (uid) => {
     const c = checks.open.find((x) => x.uid === uid);
@@ -389,7 +389,7 @@ function saleScreen(el, { guests }) {
         <div class="pos-acts">
           <button type="button" class="btn small" data-do="note">Qeyd</button><button type="button" class="btn small" data-do="treat">İkram</button>
           <button type="button" class="btn small" data-do="remove">Sil</button><button type="button" class="btn small" data-do="split">Hesabı ayır</button>
-          <button type="button" class="btn small" data-do="move">Yeri dəyiş</button><button type="button" class="btn small" data-do="kitchen">${icon('printer')} Mətbəxə</button>
+          <button type="button" class="btn small" data-do="move">Yeri dəyiş</button><button type="button" class="btn small" data-do="kitchen">${icon('printer')} Mətbəx / Bar</button>
           <button type="button" class="btn small" data-do="print">${icon('printer')} Hesab</button><button type="button" class="btn small" data-do="unpaid">Ödənməz</button>
           <button type="button" class="btn small danger-ghost" data-do="cancel">Ləğv et</button>
         </div>
@@ -431,7 +431,7 @@ function saleScreen(el, { guests }) {
       keep();
       if (cur) { drawStrip(); draw(); } else redraw();
     }
-    if (accept && cur && toTell().some((x) => x.where)) toast('Dəyişdirildi. Mətbəxə çek getsin deyə "Mətbəxə" basın');
+    if (accept && cur && toTell().some((x) => x.where)) toast('Dəyişdirildi. Mətbəxə çek getsin deyə "Mətbəx / Bar" basın');
   }
 
   function draw() {
@@ -447,7 +447,7 @@ function saleScreen(el, { guests }) {
     // What was taken off isn't shown here; the report has it.
     $('[data-lines]').innerHTML = live(cur).length ? live(cur).map((l) => `
       <div class="pos-row"><button type="button" class="pos-line ${l.uid === ui.line ? 'on' : ''} ${l.state}" data-line="${esc(l.uid)}">
-        <span class="q">${QTY(l.qty)}</span><span class="n">${esc(l.name)}${l.sent ? ` <i title="Mətbəxə verilib">${icon('check')}</i>` : ''}
+        <span class="q">${QTY(l.qty)}</span><span class="n">${esc(l.name)}${l.sent ? ` <i title="Mətbəxə və ya bara verilib">${icon('check')}</i>` : ''}
           ${l.note || l.state !== 'ok' ? `<em>${esc([l.state === 'treat' && 'ikram', l.reason, l.note].filter(Boolean).join(' · '))}</em>` : ''}</span>
         <span class="p">${l.state === 'ok' ? cellMoney(lineSum(l)) : '—'}</span></button>
           <button type="button" class="pos-less" data-less="${esc(l.uid)}" title="Birini azalt" aria-label="${esc(l.name)}: birini azalt">${icon('minus')}</button></div>`).join('') : '<p class="muted pos-hint">Sağdan məhsul seçin. Əvvəl rəqəm yığsanız, o qədər əlavə olunar.</p>';
@@ -511,14 +511,14 @@ function saleScreen(el, { guests }) {
   /** What the kitchen and the bar don't know yet: more of a line, or less (then the slip says LƏĞV). */
   function toTell() {
     return cur.lines.map((l) => {
-      const id = menu.items.find((i) => i.id === l.item_id)?.category_id;
-      const where = (menu.categories.find((c) => (id ? c.id === id : c.name === l.category)) || {}).station ?? 'kitchen';
+      const i = menu.items.find((x) => x.id === l.item_id);
+      const where = i?.station ?? (menu.categories.find((c) => (i ? c.id === i.category_id : c.name === l.category)) || {}).station ?? 'kitchen';
       return { l, where, more: (l.state === 'void' ? 0 : l.qty) - (l.sent_qty || 0) };
     }).filter((x) => x.more);
   }
-  /** Prints it, each place on its own printer. given: the lines that came out; a printer that failed keeps its own for later. */
+  /** Prints it, a slip for each place, also when both come out of one printer: the cook gets one paper, the bar the other. given: the lines that came out; a printer that failed keeps its own for later. */
   async function tell(told) {
-    const jobs = new Map(); // printer → what it gets
+    const jobs = new Map(); // place → its slip. The browser's print window opens once: there both are on one paper.
     const missing = [];
     for (const where of new Set(told.map((x) => x.where).filter(Boolean))) {
       if (ownPrinter(where)) continue;
@@ -529,19 +529,20 @@ function saleScreen(el, { guests }) {
     for (const { l, where, more } of told) {
       if (!where || missing.includes(where)) continue;
       const own = ownPrinter(where); const p = own === RECEIPT ? directPrinter() : own;
-      if (!jobs.has(p)) jobs.set(p, { names: new Set(), lines: [] });
-      const j = jobs.get(p); j.names.add(STATIONS[where].toLocaleUpperCase('az')); j.lines.push({ ...structuredClone(l), qty: Math.abs(more), cancel: more < 0 });
+      const key = p && where;
+      if (!jobs.has(key)) jobs.set(key, { printer: p, names: new Set(), lines: [] });
+      const j = jobs.get(key); j.names.add(STATIONS[where].toLocaleUpperCase('az')); j.lines.push({ ...structuredClone(l), qty: Math.abs(more), cancel: more < 0 });
     }
     const out = { given: new Set(), names: [], bad: [], direct: !jobs.has('') };
-    for (const [printer, j] of jobs) {
-      const name = [...j.names].join(' + ');
-      const shared = !printer || printer === directPrinter() || j.names.size > 1;
+    for (const j of jobs.values()) {
+      const name = [...j.names].join(' + '); const { printer } = j;
+      const shared = !printer || printer === directPrinter() || ownPrinter('kitchen') === ownPrinter('bar');
       try { await printOrder(cur, shared ? name : '', j.lines, nowStamp(), duty(), printer); j.lines.forEach((l) => out.given.add(l.uid)); out.names.push(name); } catch (e) { out.bad.push(`${name}: ${e.message}`); }
     }
     if (missing.length) {
       const names = missing.map((w) => STATIONS[w]).join(', ');
       out.bad.push(`${names}: bu kompüterdə printer seçilməyib`);
-      printerForm(`${names} üçün bu kompüterdə printer seçilməyib. Seçib yadda saxlayın, sonra yenidən "Mətbəxə" basın.`);
+      printerForm(`${names} üçün bu kompüterdə printer seçilməyib. Seçib yadda saxlayın, sonra yenidən "Mətbəx / Bar" basın.`);
     }
     return out;
   }
@@ -631,7 +632,7 @@ function saleScreen(el, { guests }) {
       const put = async () => { const { pay } = cur; const c = await save(); open(c); cur.pay = pay; draw(); };
       if (cur.dirty || !cur.rev) await put(); // the slip carries the bill's number, and what was removed comes back marked
       const told = toTell();
-      if (!told.some((x) => x.where)) { toast(told.length ? 'Bu məhsullar mətbəxə və bara göndərilmir' : 'Mətbəxə yeni sifariş yoxdur', 'error'); return; }
+      if (!told.some((x) => x.where)) { toast(told.length ? 'Bu məhsullar mətbəxə və bara göndərilmir' : 'Mətbəxə və bara yeni sifariş yoxdur', 'error'); return; }
       const { given, names, bad, direct } = await tell(told);
       if (bad.length) toast(`${bad.join('. ')}. Bu sifariş verilmədi, düzəldib yenidən basın.`, 'error');
       if (!given.size) return;
@@ -757,8 +758,9 @@ async function menuTab(el, ctx) {
             <span class="muted">${STATIONS[c.station]} · ${menu.items.filter((i) => i.category_id === c.id).length}</span>${n ? `<button class="icon-btn" data-up="category:${c.id}" title="Yuxarı" aria-label="${esc(c.name)}: yuxarı">${icon('chevron')}</button>` : ''}</li>`).join('')}</ul></section>
         <section class="card">${cat ? `<header class="card-head"><h2>${esc(cat.name)}</h2><span class="count">${items.length}</span><span class="spacer"></span>
             <button class="btn small ghost" data-cat-edit>Düzəliş</button><button class="btn small" data-paste>Siyahı yapışdır</button><button class="btn small primary" data-new>${icon('plus')} Məhsul</button></header>
-          ${items.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Məhsul</th><th class="num">Qiymət</th><th>Satışda</th><th></th></tr></thead><tbody>${items.map((i, n) => `<tr class="${i.active ? '' : 'muted'}">
+          ${items.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Məhsul</th><th class="num">Qiymət</th><th>Sifariş çeki</th><th>Satışda</th><th></th></tr></thead><tbody>${items.map((i, n) => `<tr class="${i.active ? '' : 'muted'}">
             <td>${esc(i.name)}</td><td class="num">${i.open_price && !i.price ? 'satışda yazılır' : money(i.price)}</td>
+            <td><select class="station" data-station="${i.id}" aria-label="${esc(i.name)}: sifariş çeki harada çıxsın">${options({ same: STATIONS[cat.station], ...Object.fromEntries(Object.entries(STATIONS).filter(([s]) => s !== cat.station)) }, i.station == null || i.station === cat.station ? 'same' : i.station)}</select></td>
             <td><button class="btn small ghost" data-active="${i.id}">${i.active ? 'var' : 'bitib'}</button></td>
             <td class="actions">${n ? `<button class="icon-btn" data-up="item:${i.id}" title="Yuxarı" aria-label="${esc(i.name)}: yuxarı">${icon('chevron')}</button>` : ''}<button class="btn small ghost" data-edit="${i.id}">Düzəliş</button>
               <button class="icon-btn" data-del="${i.id}" title="Sil" aria-label="${esc(i.name)}: sil">${icon('close')}</button></td></tr>`).join('')}</tbody></table></div>` : empty('Bu kateqoriyada məhsul yoxdur')}` : empty('Əvvəlcə kateqoriya əlavə edin')}</section>
@@ -766,7 +768,7 @@ async function menuTab(el, ctx) {
     </div>`;
   const run = async (fn, text) => { try { const r = await fn(); if (text) toast(text); changed(); return r; } catch (e) { toast(e.message, 'error'); return null; } };
   const catForm = (c) => openModal({ title: c ? 'Kateqoriya' : 'Yeni kateqoriya', body: `<form class="form"><label class="field"><span>Adı *</span><input name="name" maxlength="80" required value="${esc(c?.name || '')}"></label>
-    <label class="field"><span>Sifariş hansı printerə getsin</span><select name="station">${options(STATIONS, c?.station ?? 'kitchen')}</select></label><div class="form-error" hidden></div>
+    <label class="field"><span>Sifariş çeki harada çıxsın</span><select name="station">${options(STATIONS, c?.station ?? 'kitchen')}</select></label><div class="form-error" hidden></div>
     <footer class="modal-foot">${c ? '<button type="button" class="btn danger-ghost" data-rm>Sil</button>' : ''}<button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Yadda saxla</button></footer></form>`,
   onMount(m, close) {
     handleForm(m.querySelector('form'), async (v) => { if (c) await put(`/pos/menu/categories/${c.id}`, v); else await post('/pos/menu/categories', v); close(); changed(); });
@@ -796,6 +798,8 @@ async function menuTab(el, ctx) {
   el.querySelector('[data-new]')?.addEventListener('click', () => itemForm(null));
   el.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => itemForm(items.find((i) => i.id === Number(b.dataset.edit)))));
   el.querySelectorAll('[data-active]').forEach((b) => b.addEventListener('click', () => run(() => put(`/pos/menu/items/${b.dataset.active}`, { active: !items.find((i) => i.id === Number(b.dataset.active)).active }))));
+  el.querySelectorAll('[data-station]').forEach((s) => s.addEventListener('change', () => run(() => put(`/pos/menu/items/${s.dataset.station}`, { station: s.value === 'same' ? null : s.value }),
+    `${items.find((i) => i.id === Number(s.dataset.station)).name}: ${s.selectedOptions[0].text}`)));
   el.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => { const [kind, id] = b.dataset.up.split(':'); run(() => post('/pos/menu/up', { kind, id: Number(id) })); }));
   el.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
     const i = items.find((x) => x.id === Number(b.dataset.del));

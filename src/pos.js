@@ -124,6 +124,15 @@ if (!db.prepare('PRAGMA table_info(menu_categories)').all().some((c) => c.name =
   for (const c of ['Sular və çay', 'Enerji içkiləri', 'Spirtli içkilər', 'Bar extra']) set.run('bar', c);
   for (const c of ['Servis (qab seti)', 'Marojna']) set.run('', c);
 }
+// A product may go elsewhere than the rest of its category (NULL: with the category). The hotel keeps its cigarettes among
+// the snacks: those, the crisps, the peas and the lemon come from the bar, not from the cook.
+if (!db.prepare('PRAGMA table_info(menu_items)').all().some((c) => c.name === 'station')) {
+  db.exec('ALTER TABLE menu_items ADD COLUMN station TEXT');
+  const set = db.prepare("UPDATE menu_items SET station = 'bar' WHERE id = ?");
+  for (const i of db.prepare("SELECT i.id, i.name FROM menu_items i JOIN menu_categories c ON c.id = i.category_id WHERE c.station = 'kitchen'").all()) {
+    if (/^(siqaret|sigaret|alisqan|sobranie|winston|parliament|marlboro|(cipsi|noxud|limon)$)/.test(foldName(i.name))) set.run(i.id);
+  }
+}
 
 const UID = /^[0-9a-f]{16,40}(-\d+)?$/;
 const uidOf = (v) => { if (typeof v !== 'string' || !UID.test(v)) throw new HttpError(400, 'Hesabın nömrəsi düzgün deyil'); return v; };
@@ -199,10 +208,10 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
   });
   route('PUT', '/api/pos/menu/items/:id', 'finance', ({ params, body }) => {
     const i = item(params.id);
-    db.prepare('UPDATE menu_items SET category_id = ?, name = ?, price = ?, open_price = ?, active = ? WHERE id = ?').run(
+    db.prepare('UPDATE menu_items SET category_id = ?, name = ?, price = ?, open_price = ?, active = ?, station = ? WHERE id = ?').run(
       body.category_id === undefined ? i.category_id : category(body.category_id).id, body.name === undefined ? i.name : named(body.name),
       body.price === undefined ? i.price : priceOf(body.price), body.open_price === undefined ? i.open_price : body.open_price ? 1 : 0,
-      body.active === undefined ? i.active : body.active ? 1 : 0, i.id);
+      body.active === undefined ? i.active : body.active ? 1 : 0, body.station === null ? null : stationOf(body.station, i.station), i.id);
     return menu();
   });
   // Old bills keep the name and the price they were sold with.

@@ -1152,12 +1152,14 @@ body.net-bar-on.on-pos .alert-stack { bottom: 60px; }
 .pos-items b { font-variant-numeric: tabular-nums; color: var(--ink-2); }
 .pos-hint { grid-column: 1 / -1; padding: 14px 8px; margin: 0; }
 .pos-splitq { width: 70px; text-align: right; }
+select.station { width: 168px; padding-block: 6px; min-height: 0; height: auto; }
 .pos-menu-edit { display: grid; grid-template-columns: 280px 1fr; gap: 16px; align-items: start; }
 .pos-menu-edit li.on { background: var(--hover); }
 @media (max-width: 1000px) {
   .pos-screen { position: static; grid-template-columns: 1fr; }
   .pos-menu { order: -1; } .pos-items { max-height: 45vh; }
   .pos-menu-edit { grid-template-columns: 1fr; }
+  .pos-menu-edit .table select.station { width: 100%; padding-inline: 4px; font-size: 13px; }
 }
 
 /* ---- slips for the receipt printer: only the slip is printed, as wide as the paper */

@@ -36,7 +36,7 @@ const placeName = (c) => (c.room_number ? `Otaq ${c.room_number}` : c.place || '
 function shape(o) {
   const c = full(db.prepare('SELECT * FROM pos_checks WHERE id = ?').get(o.check_id));
   const lines = db.prepare(`SELECT l.uid, l.name, l.qty, l.price, l.note, l.state, l.sent_qty, COALESCE(i.station, n.station, 'kitchen') AS station
-    FROM pos_lines l LEFT JOIN (SELECT m.id, k.station FROM menu_items m JOIN menu_categories k ON k.id = m.category_id) i ON i.id = l.item_id
+    FROM pos_lines l LEFT JOIN (SELECT m.id, COALESCE(m.station, k.station) AS station FROM menu_items m JOIN menu_categories k ON k.id = m.category_id) i ON i.id = l.item_id
       LEFT JOIN (SELECT name, MAX(station) AS station FROM menu_categories GROUP BY name) n ON n.name = l.category
     WHERE l.order_id = ? ORDER BY l.check_id, l.pos`).all(o.id);
   return { uid: o.uid, at: o.at, by: o.by, waiter: o.waiter, note: o.note, seen_at: o.seen_at, ready_at: o.ready_at, check_uid: c.uid, check_status: c.status, place: placeName(c),

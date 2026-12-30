@@ -1,7 +1,7 @@
 // The restaurant's sales screen: menu, open bills, closing them with money or on the room, corrections and the report.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -243,6 +243,36 @@ test('where the orders of a category are printed: as in the old POS first, chang
   assert.equal((await boss.put(`/pos/menu/categories/${c.id}`, { name: c.name, station: 'x' })).status, 400);
   assert.equal(at(ok(await boss.put(`/pos/menu/categories/${c.id}`, { name: c.name, station: 'bar' })), 'Məzələr').station, 'bar');
   assert.equal(at(ok(await boss.put(`/pos/menu/categories/${c.id}`, { name: c.name })), 'Məzələr').station, 'bar', 'not sent: as it was');
+});
+
+test('a product may go elsewhere than its category: cigarettes among the snacks', async () => {
+  const find = (m) => m.items.find((i) => i.name === 'Siqaret sınaq');
+  const m = ok(await anna.get('/pos/menu'));
+  const c = m.categories.find((x) => x.name === 'Kabablar');
+  const i = find(ok(await boss.post('/pos/menu/items', { category_id: c.id, name: 'Siqaret sınaq', price: 700 })));
+  assert.equal(i.station, null, 'with its category until said otherwise');
+  const url = `/pos/menu/items/${i.id}`;
+  assert.equal((await anna.put(url, { station: 'bar' })).status, 403);
+  assert.equal((await boss.put(url, { station: 'x' })).status, 400);
+  assert.equal(find(ok(await boss.put(url, { station: 'bar' }))).station, 'bar');
+  assert.equal(find(ok(await boss.put(url, { price: 800 }))).station, 'bar', 'not sent: as it was');
+  assert.equal(find(ok(await boss.put(url, { station: '' }))).station, '');
+  assert.equal(find(ok(await boss.put(url, { station: null }))).station, null);
+  ok(await boss.del(url));
+});
+
+test('a menu from before that: cigarettes, crisps, peas and lemon go to the bar once, the cook keeps the rest', () => {
+  const file = path.join(dir, 'menu.db');
+  const run = (code) => JSON.parse(execFileSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', `const { db } = await import('./src/db.js'); await import('./src/pos.js'); ${code}`],
+    { env: { ...process.env, DB_PATH: file }, encoding: 'utf8' }).trim().split('\n').at(-1));
+  const names = ['Siqaret', 'Alışqan', 'Sobranie', 'Winston', 'Çipsi', 'Noxud', 'Limon', 'Pendir saçaq', 'Noxud şorbası', 'Tikə'];
+  run(`const c = db.prepare("SELECT id FROM menu_categories WHERE name = 'Məzələr'").get().id;
+    for (const n of ${JSON.stringify(names)}) db.prepare('INSERT INTO menu_items(category_id, name, price) VALUES (?, ?, 100)').run(c, n);
+    db.exec('ALTER TABLE menu_items DROP COLUMN station'); console.log('1');`);
+  const list = 'console.log(JSON.stringify(db.prepare("SELECT name FROM menu_items WHERE station = \'bar\' ORDER BY id").all().map((i) => i.name)))';
+  assert.deepEqual(run(list), names.slice(0, 7));
+  run("db.exec(\"UPDATE menu_items SET station = NULL WHERE name = 'Limon'\"); console.log('1')");
+  assert.ok(!run(list).includes('Limon'), 'what the hotel chose afterwards stays');
 });
 
 test('the waiter of a bill: chosen from the staff list, kept by a split, handed over with a trace, counted in the report', async () => {
