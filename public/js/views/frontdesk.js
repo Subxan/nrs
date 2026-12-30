@@ -8,8 +8,8 @@ function readyBadge(x) {
   if (!x) return '';
   if (x.level === 'ready') return `<span class="badge st-available" title="Otaq təmizləndi, qonaq gözləyir">otaq hazırdır${x.waiting_minutes ? ` · ${x.waiting_minutes} dəq gözləyir` : ''}</span>`;
   if (x.level === 'waiting') return `<span class="badge st-urgent" title="Təmizlik xidmətinə xəbər verilib">qonaq gözləyir${x.waiting_minutes ? ` · ${x.waiting_minutes} dəq` : ''} · otaq hazır deyil</span>`;
-  if (x.level === 'late') return '<span class="badge st-urgent" title="Giriş saatı keçib, otaq hələ təmizlənməyib">otaq təmizlənməyib — gecikir</span>';
-  return '<span class="badge st-dirty-soft" title="Giriş saatına qədər təmizlənməlidir">otaq hələ təmizlənməyib</span>';
+  if (x.level === 'late') return '<span class="badge st-urgent" title="Qonaq artıq gəlməli idi, otaq hələ təmizlənməyib">otaq təmizlənməyib — gecikir</span>';
+  return '<span class="badge st-dirty-soft" title="Qonaq gələnə qədər təmizlənməlidir">otaq hələ təmizlənməyib</span>';
 }
 
 export async function frontDesk(el, ctx) {

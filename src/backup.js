@@ -5,9 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { once } from 'node:events';
+import { pipeline } from 'node:stream/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { db, DATA_DIR, getSettings, setSetting } from './db.js';
-import { uploadSource } from './files.js';
+import { uploadSource, removeUpload } from './files.js';
 import { HttpError, nowStamp } from './util.js';
 
 const TMP = 'backup-tmp-';
@@ -117,7 +118,27 @@ export function dailyBackup(day) {
   copyTo(part);
   fs.renameSync(part, file);
   for (const old of dailyCopies().slice(KEEP)) fs.rmSync(path.join(DAILY, old), { force: true });
+  for (const f of resetCopies()) if (Date.now() - fs.statSync(path.join(DAILY, f)).mtimeMs > KEEP * 86400000) fs.rmSync(path.join(DAILY, f), { force: true });
 }
+/** Everything as it was before a reset (src/reset.js), the documents too: kept next to the daily copies, as long as they are. */
+const resetName = /^before-reset-\d{4}-\d{2}-\d{2}-\d{4}\.zip$/;
+const resetCopies = () => { try { return fs.readdirSync(DAILY).filter((f) => resetName.test(f)).sort().reverse(); } catch { return []; } };
+export async function copyBeforeReset(at) {
+  const name = `before-reset-${at.replace(' ', '-').replace(':', '')}.zip`;
+  const copy = path.join(DATA_DIR, `${TMP}reset-${process.pid}.db`);
+  const part = path.join(DAILY, `${name}.part`);
+  fs.mkdirSync(DAILY, { recursive: true });
+  fs.rmSync(copy, { force: true });
+  try {
+    copyTo(copy);
+    await pipeline(zip([{ name: 'OXU.txt', data: Buffer.from(README) }, { name: 'hotel.db', path: copy },
+      ...uploads().map((f) => ({ name: `uploads/${f.stored}`, ...uploadSource(f.stored) }))]), fs.createWriteStream(part));
+    fs.renameSync(part, path.join(DAILY, name));
+  } finally { fs.rmSync(copy, { force: true }); fs.rmSync(part, { force: true }); }
+  return name;
+}
+export const removeUploads = (list) => { for (const f of list) removeUpload(f); };
+
 /** Days since the whole backup was last downloaded; null: never. */
 export function daysSinceDownload() {
   const at = getSettings().backup_at;
@@ -133,12 +154,19 @@ export function registerBackupRoutes({ route, who }) {
     const s = getSettings();
     return { db_bytes: pages * page, files: files.length, files_bytes: files.reduce((a, f) => a + f.size, 0),
       last_at: s.backup_at || null, last_by: s.backup_by || '',
+      before_reset: resetCopies().map((f) => ({ name: f, at: `${f.slice(13, 23)} ${f.slice(24, 26)}:${f.slice(26, 28)}`, bytes: fs.statSync(path.join(DAILY, f)).size })),
       daily: dailyCopies().map((f) => ({ day: f.slice(6, 16), bytes: fs.statSync(path.join(DAILY, f)).size })) };
   });
   route('GET', '/api/backup/daily/:day', 'admin', ({ params }) => {
     const name = `hotel-${params.day}.db`;
     if (!dailyName.test(name) || !dailyCopies().includes(name)) throw new HttpError(404, 'Bu günün nüsxəsi yoxdur');
     return new Download({ name, mime: 'application/octet-stream', pieces: fs.createReadStream(path.join(DAILY, name)) });
+  });
+
+  route('GET', '/api/backup/before-reset/:day', 'admin', ({ params }) => {
+    const name = `before-reset-${params.day}.zip`;
+    if (!resetName.test(name) || !resetCopies().includes(name)) throw new HttpError(404, 'Bu nüsxə yoxdur');
+    return new Download({ name, mime: 'application/zip', pieces: fs.createReadStream(path.join(DAILY, name)) });
   });
 
   route('GET', '/api/backup', 'admin', ({ user }) => {

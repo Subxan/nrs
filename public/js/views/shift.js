@@ -235,9 +235,6 @@ function sheetView(el, data, rooms, { live }) {
   const now = nowStamp();
   const desk = live && can('checkinout');
   const cashier = live && can('shift');
-  // Blind count: no totals until the drawer has been counted.
-  const blind = s.income == null;
-  const later = '<span class="muted">bağlananda</span>';
   const cell = (v) => (v ? money(v).replace(/\s\S+$/, '') : '');
   const rows = [...stays, ...restaurant.map((t) => ({ restaurantOnly: true, ...t }))];
 
@@ -322,13 +319,12 @@ function sheetView(el, data, rooms, { live }) {
       <div class="print-only print-head"><h2>${esc(settings.hotel_name)}</h2><p>Növbə #${shift.id} · ${fmtStamp(shift.opened_at)}${shift.closed_at ? ` – ${fmtStamp(shift.closed_at)}` : ''}</p></div>
 
       <section class="stats">
-        ${blind ? `<div class="stat"><span>Girişlər</span><strong>${s.stays}</strong><em>otaq POS ${money(s.room_by.card)} · restoran POS ${money(s.restaurant_by.card)}</em></div>` : `
         <div class="stat"><span>Otaq</span><strong class="money">${money(s.room)}</strong><em>${s.stays} giriş · POS ${money(s.room_by.card)}</em></div>
         <div class="stat"><span>Restoran</span><strong class="money">${money(s.restaurant)}</strong><em>POS ${money(s.restaurant_by.card)}</em></div>
         <div class="stat good"><span>Yekun gəlir</span><strong class="money">${money(s.income)}</strong><em>bütün ödəmə üsulları</em></div>
-        <div class="stat warn"><span>Xərc + Ə/H</span><strong class="money">${money(s.expenses + s.wages)}</strong><em>xərc ${money(s.expenses)} · Ə/H ${money(s.wages)}</em></div>`}
+        <div class="stat warn"><span>Xərc + Ə/H</span><strong class="money">${money(s.expenses + s.wages)}</strong><em>xərc ${money(s.expenses)} · Ə/H ${money(s.wages)}</em></div>
         ${s.expected_cash == null
-          ? `<div class="stat"><span>Kassa</span><strong class="money">${money(s.opening_cash)}</strong><em>açılışda · kor sayım: cəmlər bağlananda görünəcək</em></div>`
+          ? `<div class="stat"><span>Kassa</span><strong class="money">${money(s.opening_cash)}</strong><em>açılışda · olmalı məbləğ bağlananda görünəcək</em></div>`
           : `<div class="stat"><span>Kassada olmalı</span><strong class="money">${money(s.expected_cash)}</strong><em>nağd, açılış ${money(s.opening_cash)} daxil</em></div>`}
         ${s.counted_cash != null ? `<div class="stat ${s.difference < 0 ? 'bad' : ''}"><span>Sayılan nağd</span><strong class="money">${money(s.counted_cash)}</strong><em>${s.difference === 0 ? 'düz gəlir ✓' : s.difference < 0 ? `kəsir ${money(-s.difference)}` : `artıq ${money(s.difference)}`}</em></div>` : ''}
       </section>
@@ -348,7 +344,7 @@ function sheetView(el, data, rooms, { live }) {
                 <th class="num">Otaq nağd</th><th class="num">Otaq POS</th><th class="num">Res nağd</th><th class="num">Res POS</th><th class="num">Cəmi</th><th class="num">Borc</th><th class="noprint"></th></tr>
             </thead>
             <tbody>${rows.map(stayRow).join('')}</tbody>
-            <tfoot ${blind ? 'hidden' : ''}><tr class="total"><td colspan="6">Cəmi</td>
+            <tfoot><tr class="total"><td colspan="6">Cəmi</td>
               <td class="num">${cell(totals.rc)}</td><td class="num">${cell(totals.rp)}</td><td class="num">${cell(totals.sc)}</td><td class="num">${cell(totals.sp)}</td>
               <td class="num">${cell(totals.rc + totals.rp + totals.sc + totals.sp)}</td><td class="num neg">${cell(totals.due)}</td><td class="noprint"></td></tr></tfoot>
           </table></div>` : empty(live ? 'Hələ giriş yoxdur. "Giriş" düyməsi ilə başlayın.' : 'Bu növbədə giriş olmayıb')}
@@ -356,11 +352,11 @@ function sheetView(el, data, rooms, { live }) {
 
         <aside class="sheet-side">
           <section class="card">
-            <header class="card-head"><h2>Xərclər</h2><span class="spacer"></span><strong>${blind ? '' : money(s.expenses)}</strong></header>
+            <header class="card-head"><h2>Xərclər</h2><span class="spacer"></span><strong>${money(s.expenses)}</strong></header>
             ${expenses.length ? txList(expenses, '') : empty('Xərc yoxdur')}
           </section>
           <section class="card">
-            <header class="card-head"><h2>Əmək haqqı</h2><span class="spacer"></span><strong>${blind ? '' : money(s.wages)}</strong></header>
+            <header class="card-head"><h2>Əmək haqqı</h2><span class="spacer"></span><strong>${money(s.wages)}</strong></header>
             ${wages.length ? txList(wages, 'Əmək haqqı') : empty('Əmək haqqı verilməyib')}
           </section>
           ${data.cash_moves?.length ? `<section class="card">
@@ -371,7 +367,7 @@ function sheetView(el, data, rooms, { live }) {
           </section>` : ''}
           <section class="card summary-card">
             <header class="card-head"><h2>Yekun</h2></header>
-            <dl class="bill">${blind ? `<dt>Gəlir, xərc, xalis</dt><dd>${later}</dd></dl><dl class="bill">` : `
+            <dl class="bill">
               <dt>Otaq</dt><dd>${money(s.room)}</dd>
               <dt>Restoran</dt><dd>${money(s.restaurant)}</dd>
               ${s.other_income ? `<dt>Digər gəlir</dt><dd>${money(s.other_income)}</dd>` : ''}
@@ -379,7 +375,7 @@ function sheetView(el, data, rooms, { live }) {
               <dt class="strong">Yekun</dt><dd class="strong">${money(s.income)}</dd>
               <dt>Xərclər (rasxod)</dt><dd>− ${money(s.expenses)}</dd>
               <dt>Əmək haqqı</dt><dd>− ${money(s.wages)}</dd>
-              <dt class="strong">Xalis</dt><dd class="strong">${money(s.net)}</dd>`}
+              <dt class="strong">Xalis</dt><dd class="strong">${money(s.net)}</dd>
             </dl>
             <dl class="bill">
               <dt>Açılışda kassa</dt><dd>${money(s.opening_cash)}</dd>

@@ -33,6 +33,7 @@ function unseal(data) {
 const readUpload = (stored) => unseal(fs.readFileSync(path.join(UPLOAD_DIR, stored)));
 /** For the backup: the file as it is on the disk, or its readable contents. */
 export const uploadSource = (stored) => (KEY && fs.existsSync(path.join(UPLOAD_DIR, stored)) ? { data: readUpload(stored) } : { path: path.join(UPLOAD_DIR, stored) });
+export const removeUpload = (stored) => fs.rmSync(path.join(UPLOAD_DIR, stored), { force: true });
 /** Files from before the key was set are encrypted too, a few at a time (called daily). */
 export function sealOldFiles() {
   if (!KEY) return;

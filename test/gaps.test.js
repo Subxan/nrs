@@ -160,7 +160,7 @@ test('the kitchen is told of a line that grew, shrank or went', async () => {
   assert.deepEqual([gone.state, gone.sent_qty], ['void', 0]);
 });
 
-test('cash given to the owner leaves the drawer, not the takings; blind count hides every total', async () => {
+test('cash given to the owner leaves the drawer, not the takings; blind count hides what the drawer should hold', async () => {
   const before = await summary();
   const m = ok(await anna.post('/shift/cash-move', { kind: 'out', amount: 2500, note: 'Rəhbər' }));
   const s = await summary();
@@ -169,7 +169,9 @@ test('cash given to the owner leaves the drawer, not the takings; blind count hi
   assert.equal((await summary()).expected_cash, before.expected_cash);
   ok(await anna.post('/shift/cash-move', { kind: 'out', amount: 1000, note: 'Rəhbər' }));
   const blind = ok(await anna.get('/shift/current')).summary;
-  for (const k of ['room', 'restaurant', 'income', 'expenses', 'wages', 'net', 'expected_cash']) assert.equal(blind[k], null, k);
+  assert.deepEqual([blind.expected_cash, blind.difference, blind.in_by.cash, blind.out_by.cash], [null, null, null, null]);
+  const all = await summary();
+  for (const k of ['room', 'restaurant', 'income', 'expenses', 'wages', 'net']) assert.equal(blind[k], all[k], k); // the takings are shown
 });
 
 test('a shift with open bills closes only when told to; its difference stays; finance may put a miscount right', async () => {

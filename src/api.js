@@ -11,7 +11,7 @@ import {
 } from './auth.js';
 import { resolveGuest, guestByFin, setFin, assertNotBlacklisted, assertNotAlike, registerGuestRoutes, autoRegular } from './guests.js';
 import { registerStaffRoutes, ownName } from './staff.js';
-import { readinessAlerts, readinessText, checkinTime, markRoom } from './readiness.js';
+import { readinessAlerts, readinessText, markRoom } from './readiness.js';
 import { registerFileRoutes, filesOfReservation, RawFile, MAX_FILE } from './files.js';
 import { registerPhoneRoutes, handlePhone } from './phone.js';
 import { registerBackupRoutes, Download, daysSinceDownload } from './backup.js';
@@ -20,6 +20,7 @@ import { registerPosRoutes, openBillOf, openBills } from './pos.js';
 import { registerOrderRoutes, orderAlerts } from './orders.js';
 import { changed, waitForChange } from './live.js';
 import { upkeep } from './upkeep.js';
+import { registerResetRoutes } from './reset.js';
 import { registerShiftRoutes, orderPaid, currentShiftId, openShift, stayDebts, assertPrice, activeStays, roomOccupant, addHours, hourRate, assertOnDuty, ROOM } from './shifts.js';
 
 // ---------------------------------------------------------------- router
@@ -230,11 +231,6 @@ route('PUT', '/api/settings', 'settings', ({ body }) => {
   }
   if (body.stay_hours !== undefined) {
     setSetting('stay_hours', int(body.stay_hours, 'Qalma müddəti (saat)', { min: 1, max: 72 }));
-  }
-  if (body.checkin_time !== undefined) {
-    const v = str(body.checkin_time, 5);
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw new HttpError(400, 'Giriş saatı SS:DD şəklində olmalıdır, məs. 14:00');
-    setSetting('checkin_time', v);
   }
   if (body.blind_count !== undefined) setSetting('blind_count', body.blind_count === false || body.blind_count === '0' ? '0' : '1');
   if (body.hour_rate !== undefined) {
@@ -801,7 +797,7 @@ function occupiedNow() {
 // Rooms not ready for today's guests (see readiness.js): reception and housekeeping get corner cards.
 route('GET', '/api/alerts/rooms', 'any', ({ user }) => {
   if (!can(user, 'checkinout') && !can(user, 'housekeeping') && !can(user, 'reservations.view')) throw forbidden();
-  return { now: nowStamp(), checkin_time: checkinTime(),
+  return { now: nowStamp(),
     rooms: readinessAlerts(occupiedNow()).map((a) => ({ ...a, text: readinessText(a) })) };
 });
 
@@ -1058,3 +1054,4 @@ registerFileRoutes({ route, forbidden, who });
 registerPhoneRoutes({ route, forbidden });
 registerStaffRoutes({ route, forbidden, groupFor });
 registerBackupRoutes({ route, who });
+registerResetRoutes({ route, who });

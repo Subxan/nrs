@@ -379,8 +379,12 @@ export function turnOnSecondStep(user, code) {
   if (!checkCode(user.id, code)) throw new HttpError(400, 'Kod düz gəlmir. Telefonun saatı düzgün olmalıdır.', 'bad_code');
   db.prepare('UPDATE users SET totp_on = 1 WHERE id = ?').run(user.id);
 }
-export function turnOffSecondStep(user, password) {
+/** One's own password once more, before something that can't be taken back. */
+export function confirmPassword(user, password) {
   if (!verifyPassword(password, db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id).password_hash)) throw new HttpError(400, 'Şifrə yanlışdır', 'bad_password');
+}
+export function turnOffSecondStep(user, password) {
+  confirmPassword(user, password);
   db.prepare("UPDATE users SET totp_on = 0, totp_secret = '' WHERE id = ?").run(user.id);
 }
 

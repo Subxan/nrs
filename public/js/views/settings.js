@@ -41,7 +41,6 @@ function hotelTab(el) {
           <label class="field"><span>Otelin adı</span><input name="hotel_name" value="${esc(settings.hotel_name)}" required></label>
           <label class="field"><span>Valyuta kodu</span><input name="currency" value="${esc(settings.currency)}" maxlength="3" required></label>
           <label class="field"><span>Qalma müddəti (saat)</span><input name="stay_hours" type="number" min="1" max="72" value="${esc(settings.stay_hours || 12)}" required></label>
-          <label class="field"><span>Rezervasiyada giriş saatı</span><input name="checkin_time" placeholder="14:00" maxlength="5" inputmode="numeric" value="${esc(settings.checkin_time || '14:00')}" title="Bron edən qonağın otağı gəldiyi gün bu saata hazır olmalıdır. O vaxta təmizlənməyibsə, &quot;təmizlik gecikir&quot; xəbərdarlığı çıxır. Bronsuz, 12 saatlıq qonaqlara aid deyil."></label>
           <label class="field"><span>Saatlıq uzatma qiyməti (${esc(currencySign())})</span><input name="hour_rate" inputmode="decimal" value="${Number(settings.hour_rate) > 0 ? fromCents(settings.hour_rate) : ''}"></label>
         </div>
         <div class="grid-2">
@@ -60,8 +59,16 @@ function hotelTab(el) {
         <div class="btn-row"><button type="submit" class="btn primary">Yadda saxla</button></div>
       </form>
     </section>
-    ${can('admin') ? '<section class="card narrow" data-backup></section>' : ''}`;
-  if (can('admin')) backupCard(el.querySelector('[data-backup]'));
+    ${can('admin') ? `<section class="card narrow" data-backup></section>
+    <section class="card narrow">
+      <header class="card-head"><h2>Bazanı sıfırla</h2></header>
+      <p class="muted">Sınaq bitib otel həqiqi işə başlayanda. Qonaqlar, növbələr, pul yazıları, restoran hesabları və administratordan başqa işçilər silinir. Otaqlar, qiymətlər, menyu və ayarlar qalır.</p>
+      <div class="btn-row"><button type="button" class="btn danger-outline" data-reset>${icon('trash')} Sıfırla…</button></div>
+    </section>` : ''}`;
+  if (can('admin')) {
+    backupCard(el.querySelector('[data-backup]'));
+    el.querySelector('[data-reset]').addEventListener('click', resetForm);
+  }
   const hotelForm = el.querySelector('[data-hotel]');
   handleForm(hotelForm, async (v) => {
     const f = hotelForm;
@@ -77,6 +84,31 @@ function hotelTab(el) {
   });
 }
 
+/** Everything that was recorded goes, what the hotel was set up with stays (src/reset.js). Says how much of each, asks for the password. */
+async function resetForm() {
+  let r;
+  try { r = await get('/reset'); } catch (e) { toast(e.message, 'error'); return; }
+  const g = r.goes;
+  openModal({ title: 'Bazanı sıfırla', icon: 'trash', tone: 'bad', subtitle: 'Geri qaytarmaq düyməsi yoxdur',
+    body: `<form class="form">
+      <p><strong>Silinəcək:</strong> ${g.guests} qonaq (${g.files} sənəd şəkli), ${g.stays} giriş, ${g.reservations} rezervasiya, ${g.shifts} növbə, ${g.money} pul yazısı (ödəniş, xərc, əmək haqqı), ${g.bills} restoran hesabı,
+        ${g.staff} işçi və ${g.users} giriş hesabı.</p>
+      <p><strong>Qalacaq:</strong> ${r.stays.rooms} otaq və qiymətləri, ${r.stays.menu} menyu məhsulu, ayarlar, ${r.stays.groups} qrup, administratorlar (${r.stays.admins.map(esc).join(', ')}). Otaqların hamısı “təmiz” olacaq, növbələr №1-dən başlayacaq.</p>
+      <p class="muted">Silməzdən əvvəl tam nüsxə serverdə saxlanılır və 14 gün “Ehtiyat nüsxə” bölməsindən yüklənə bilər. Bu vaxt başqa kompüterdə yazı yazılmasın.</p>
+      <label class="field"><span>Öz şifrəniz *</span><input type="password" name="password" autocomplete="current-password" required></label>
+      <div class="form-error" hidden></div>
+      <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn danger">${icon('trash')} Hamısını sil</button></footer></form>`,
+    onMount(m, close) {
+      handleForm(m.querySelector('form'), async (v) => {
+        await post('/reset', { password: v.password });
+        close();
+        sessionStorage.clear();
+        toast('Baza sıfırlandı. Əvvəlki məlumatın nüsxəsi “Ehtiyat nüsxə” bölməsindədir');
+        changed();
+      });
+    } });
+}
+
 const sizeText = (b) => (b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} KB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0).replace('.', ',')} MB`);
 async function backupCard(box) {
   const show = async () => {
@@ -88,6 +120,9 @@ async function backupCard(box) {
       <p class="muted">${b.last_at ? `Son dəfə: ${fmtStamp(b.last_at)}${b.last_by ? ` · ${esc(personName(b.last_by))}` : ''}` : 'Hələ heç vaxt yüklənməyib.'}
         Hostinq özü nüsxə saxlamır, həftədə bir dəfə yükləyib başqa yerdə saxlayın. Faylda qonaqların şəxsi məlumatı var: heç kimə göndərməyin.</p>
       <div class="btn-row"><a class="btn primary" href="/api/backup" download data-go>${icon('download')} Bazanı yüklə</a></div>
+      ${b.before_reset?.length ? `<h3 style="margin-top:22px">Sıfırlamadan əvvəlki nüsxə</h3>
+      <ul class="list">${b.before_reset.map((d) => `<li><div class="grow">${fmtStamp(d.at)} <span class="muted">· ${sizeText(d.bytes)}</span></div><a class="btn small ghost" href="/api/backup/before-reset/${d.name.slice(13, -4)}" download>${icon('download')} Yüklə</a></li>`).join('')}</ul>
+      <p class="muted">14 gündən sonra özü silinir. Sizə lazımdırsa, yükləyib saxlayın.</p>` : ''}
       <h3 style="margin-top:22px">Gündəlik nüsxələr</h3>
       <p class="muted">Proqram hər gün bazanı özü ayrıca fayla yazır, son 14 gün qalır. Onlar da həmin serverdədir: səhv silinən yazını qaytarmağa kömək edir, server itsə yox. Sənədlərin şəkilləri bura düşmür.</p>
       ${b.daily.length ? `<ul class="list">${b.daily.map((d) => `<li><div class="grow">${fmtDate(d.day)} <span class="muted">· ${sizeText(d.bytes)}</span></div><a class="btn small ghost" href="/api/backup/daily/${d.day}" download>${icon('download')} Yüklə</a></li>`).join('')}</ul>` : '<p class="muted">Hələ yoxdur: günün ilk girişində yazılır.</p>'}`;

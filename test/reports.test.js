@@ -142,16 +142,16 @@ test('changes from another site are refused; security headers are sent', async (
   assert.doesNotMatch(await page.text(), /<script>/, 'no inline scripts');
 });
 
-test('a dirty room for today\'s guest: warned, late after check-in time, "waiting", then "ready"', async () => {
+test('a dirty room for today\'s guest: warned, late when it was due earlier, "waiting", then "ready"', async () => {
   const r = await book('203', 0, 1);
   assert.equal((await post(`/rooms/${room('203').id}/housekeeping`, { status: 'dirty' })).status, 200);
   const find = async () => (await get('/alerts/rooms')).data.rooms.find((a) => a.reservation_id === r.id);
-  // Check-in time already passed (00:00) → late; far in the future (23:59) → only a warning.
-  assert.equal((await put('/settings', { checkin_time: '00:00' })).status, 200);
-  assert.equal((await find()).level, 'late');
-  assert.equal((await put('/settings', { checkin_time: '23:59' })).status, 200);
   assert.equal((await find()).level, 'arriving');
-  assert.equal((await put('/settings', { checkin_time: '25:00' })).status, 400);
+  assert.ok(!(await find()).text.includes('14:00'), 'no hour is promised');
+  const from = (v) => { const d = new DatabaseSync(path.join(dir, 'reports.db')); d.prepare('UPDATE reservations SET check_in = ? WHERE id = ?').run(v, r.id); d.close(); };
+  from('2020-01-01');
+  assert.equal((await find()).level, 'late');
+  from(r.check_in);
 
   // Reception: the guest is here, the room isn't → "waiting", shown on the map and the dashboard too.
   assert.equal((await post(`/reservations/${r.id}/checkin`)).data.code, 'room_dirty');

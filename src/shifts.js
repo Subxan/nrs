@@ -366,14 +366,12 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
 
   // The open shift (with its sheet), or what the next one would start with.
   // With blind count on, while the shift is open only the finance permission sees what the drawer should
-  // hold; reception counts first and sees the difference after closing.
+  // hold; reception counts first and sees the difference after closing. The takings themselves are shown to
+  // everybody at the desk: they are the sum of the rows on the same page.
   const forViewer = (data, user) => {
     if (!data.shift.closed_at && blindCount() && !can(user, 'finance')) {
-      // Nor the totals the answer could be worked out from: they come after the count.
-      const hide = (m) => m && { ...m, cash: null };
-      const { in_by, out_by, room_by, restaurant_by } = data.summary;
-      data.summary = { ...data.summary, expected_cash: null, difference: null, closed_expected: null, in_by: hide(in_by), out_by: hide(out_by), room_by: hide(room_by), restaurant_by: hide(restaurant_by),
-        room: null, restaurant: null, other_income: null, reservations: null, income: null, expenses: null, wages: null, net: null };
+      const { in_by, out_by } = data.summary;
+      data.summary = { ...data.summary, expected_cash: null, difference: null, closed_expected: null, in_by: { ...in_by, cash: null }, out_by: { ...out_by, cash: null } };
       data.blind = true;
     }
     return data;
