@@ -59,16 +59,8 @@ function hotelTab(el) {
         <div class="btn-row"><button type="submit" class="btn primary">Yadda saxla</button></div>
       </form>
     </section>
-    ${can('admin') ? `<section class="card narrow" data-backup></section>
-    <section class="card narrow">
-      <header class="card-head"><h2>Bazanı sıfırla</h2></header>
-      <p class="muted">Sınaq bitib otel həqiqi işə başlayanda. Qonaqlar, növbələr, pul yazıları, restoran hesabları və administratordan başqa işçilər silinir. Otaqlar, qiymətlər, menyu və ayarlar qalır.</p>
-      <div class="btn-row"><button type="button" class="btn danger-outline" data-reset>${icon('trash')} Sıfırla…</button></div>
-    </section>` : ''}`;
-  if (can('admin')) {
-    backupCard(el.querySelector('[data-backup]'));
-    el.querySelector('[data-reset]').addEventListener('click', resetForm);
-  }
+    ${can('admin') ? '<section class="card narrow" data-backup></section>' : ''}`;
+  if (can('admin')) backupCard(el.querySelector('[data-backup]'));
   const hotelForm = el.querySelector('[data-hotel]');
   handleForm(hotelForm, async (v) => {
     const f = hotelForm;
@@ -82,31 +74,6 @@ function hotelTab(el) {
     toast('Ayarlar saxlanıldı');
     changed();
   });
-}
-
-/** Everything that was recorded goes, what the hotel was set up with stays (src/reset.js). Says how much of each, asks for the password. */
-async function resetForm() {
-  let r;
-  try { r = await get('/reset'); } catch (e) { toast(e.message, 'error'); return; }
-  const g = r.goes;
-  openModal({ title: 'Bazanı sıfırla', icon: 'trash', tone: 'bad', subtitle: 'Geri qaytarmaq düyməsi yoxdur',
-    body: `<form class="form">
-      <p><strong>Silinəcək:</strong> ${g.guests} qonaq (${g.files} sənəd şəkli), ${g.stays} giriş, ${g.reservations} rezervasiya, ${g.shifts} növbə, ${g.money} pul yazısı (ödəniş, xərc, əmək haqqı), ${g.bills} restoran hesabı,
-        ${g.staff} işçi və ${g.users} giriş hesabı.</p>
-      <p><strong>Qalacaq:</strong> ${r.stays.rooms} otaq və qiymətləri, ${r.stays.menu} menyu məhsulu, ayarlar, ${r.stays.groups} qrup, administratorlar (${r.stays.admins.map(esc).join(', ')}). Otaqların hamısı “təmiz” olacaq, növbələr №1-dən başlayacaq.</p>
-      <p class="muted">Silməzdən əvvəl tam nüsxə serverdə saxlanılır və 14 gün “Ehtiyat nüsxə” bölməsindən yüklənə bilər. Bu vaxt başqa kompüterdə yazı yazılmasın.</p>
-      <label class="field"><span>Öz şifrəniz *</span><input type="password" name="password" autocomplete="current-password" required></label>
-      <div class="form-error" hidden></div>
-      <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn danger">${icon('trash')} Hamısını sil</button></footer></form>`,
-    onMount(m, close) {
-      handleForm(m.querySelector('form'), async (v) => {
-        await post('/reset', { password: v.password });
-        close();
-        sessionStorage.clear();
-        toast('Baza sıfırlandı. Əvvəlki məlumatın nüsxəsi “Ehtiyat nüsxə” bölməsindədir');
-        changed();
-      });
-    } });
 }
 
 const sizeText = (b) => (b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} KB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0).replace('.', ',')} MB`);

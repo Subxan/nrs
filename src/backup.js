@@ -5,10 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { once } from 'node:events';
-import { pipeline } from 'node:stream/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { db, DATA_DIR, getSettings, setSetting } from './db.js';
-import { uploadSource, removeUpload } from './files.js';
+import { uploadSource } from './files.js';
 import { HttpError, nowStamp } from './util.js';
 
 const TMP = 'backup-tmp-';
@@ -120,24 +119,9 @@ export function dailyBackup(day) {
   for (const old of dailyCopies().slice(KEEP)) fs.rmSync(path.join(DAILY, old), { force: true });
   for (const f of resetCopies()) if (Date.now() - fs.statSync(path.join(DAILY, f)).mtimeMs > KEEP * 86400000) fs.rmSync(path.join(DAILY, f), { force: true });
 }
-/** Everything as it was before a reset (src/reset.js), the documents too: kept next to the daily copies, as long as they are. */
+/** The whole of what was there before the trials were cleared away (30.12.2026): kept next to the daily copies, as long as they are. */
 const resetName = /^before-reset-\d{4}-\d{2}-\d{2}-\d{4}\.zip$/;
 const resetCopies = () => { try { return fs.readdirSync(DAILY).filter((f) => resetName.test(f)).sort().reverse(); } catch { return []; } };
-export async function copyBeforeReset(at) {
-  const name = `before-reset-${at.replace(' ', '-').replace(':', '')}.zip`;
-  const copy = path.join(DATA_DIR, `${TMP}reset-${process.pid}.db`);
-  const part = path.join(DAILY, `${name}.part`);
-  fs.mkdirSync(DAILY, { recursive: true });
-  fs.rmSync(copy, { force: true });
-  try {
-    copyTo(copy);
-    await pipeline(zip([{ name: 'OXU.txt', data: Buffer.from(README) }, { name: 'hotel.db', path: copy },
-      ...uploads().map((f) => ({ name: `uploads/${f.stored}`, ...uploadSource(f.stored) }))]), fs.createWriteStream(part));
-    fs.renameSync(part, path.join(DAILY, name));
-  } finally { fs.rmSync(copy, { force: true }); fs.rmSync(part, { force: true }); }
-  return name;
-}
-export const removeUploads = (list) => { for (const f of list) removeUpload(f); };
 
 /** Days since the whole backup was last downloaded; null: never. */
 export function daysSinceDownload() {

@@ -20,7 +20,6 @@ import { registerPosRoutes, openBillOf, openBills } from './pos.js';
 import { registerOrderRoutes, orderAlerts } from './orders.js';
 import { changed, waitForChange } from './live.js';
 import { upkeep } from './upkeep.js';
-import { registerResetRoutes } from './reset.js';
 import { registerShiftRoutes, orderPaid, currentShiftId, openShift, stayDebts, assertPrice, activeStays, roomOccupant, addHours, hourRate, assertOnDuty, ROOM } from './shifts.js';
 
 // ---------------------------------------------------------------- router
@@ -1054,4 +1053,3 @@ registerFileRoutes({ route, forbidden, who });
 registerPhoneRoutes({ route, forbidden });
 registerStaffRoutes({ route, forbidden, groupFor });
 registerBackupRoutes({ route, who });
-registerResetRoutes({ route, who });
