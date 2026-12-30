@@ -4,6 +4,8 @@ import {
   openModal, HK, statusBadge, can,
 } from '../ui.js';
 import { checkIn, openCheckout, setHousekeeping, openReservationForm } from '../actions.js';
+import { openStayForm, openStayDetails, openStayExtend, openStayPayment, checkoutStay } from '../stays.js';
+import { timeOf } from '../ui.js';
 
 const STATE_LABEL = { available: 'Boş', arriving: 'Gəlir', reserved: 'Bron', occupied: 'Dolu' };
 
@@ -33,6 +35,7 @@ async function floorPlan(el, ctx) {
   const isToday = date === data.today;
   const floors = [...new Set(data.rooms.map((r) => r.floor))];
   const count = (st) => data.rooms.filter((r) => r.state === st).length;
+  const dirtyFree = isToday ? data.rooms.filter((r) => r.state === 'available' && r.housekeeping === 'dirty').length : 0;
   const layout = planLayout(data.rooms, floors);
 
   el.innerHTML = `
@@ -44,10 +47,10 @@ async function floorPlan(el, ctx) {
         ${isToday ? '<span class="today-pill">Bu gün</span>' : '<button class="btn small" data-today>Bu gün</button>'}
       </div>
       <div class="legend">
-        <span><i class="sw st-available"></i>Boş ${count('available')}</span>
+        <span><i class="sw st-available"></i>Boş ${count('available') - dirtyFree}</span>
         <span><i class="sw st-arriving"></i>Gəlir / bron ${count('arriving') + count('reserved')}</span>
         <span><i class="sw st-occupied"></i>Dolu ${count('occupied')}</span>
-        <span><i class="sw hk-dirty-sw"></i>Çirkli</span>
+        <span><i class="sw hk-dirty-sw"></i>Çirkli ${dirtyFree}</span>
         <span><i class="sw st-ooo"></i>Xidmətdən kənar</span>
       </div>
     </div>
@@ -99,17 +102,20 @@ function tile(r, isToday, style = '') {
   const who = r.occupant || r.booking;
   const ooo = r.housekeeping === 'out_of_order';
   const flags = [
-    r.departing ? '<span class="flag out" title="Çıxış">↗ çıxış</span>' : '',
+    r.occupant?.overdue ? '<span class="flag late" title="Çıxış vaxtı keçib">vaxtı keçib</span>' : '',
+    r.departing && !r.occupant?.overdue ? '<span class="flag out" title="Çıxış">↗ çıxış</span>' : '',
     r.occupant && r.booking?.check_in === r.occupant.check_out ? '<span class="flag in" title="Növbəti qonaq gəlir">↘ giriş</span>' : '',
-    isToday && r.housekeeping === 'dirty' ? '<span class="flag dirty">çirkli</span>' : '',
   ].join('');
+  // An empty room waiting for cleaning is yellow all over; red is only for occupied rooms.
+  const dirty = isToday && r.state === 'available' && r.housekeeping === 'dirty';
+  const cls = ooo && !r.occupant ? 'ooo' : dirty ? 'dirty' : r.state;
   return `
-    <button class="tile st-${ooo && !r.occupant ? 'ooo' : r.state}" data-room="${r.id}" style="${style}">
+    <button class="tile st-${cls}" data-room="${r.id}" style="${style}">
       <div class="tile-top"><span class="num">${esc(r.number)}</span><span class="flags">${flags}</span></div>
       ${who
         ? `<div class="tile-guest">${who.guest_name ? esc(who.guest_name) : STATE_LABEL[r.state]}</div>
-           <div class="tile-meta">${guestsText(who)} nəf. · çıxış ${fmtShort(who.check_out)}</div>`
-        : `<div class="tile-guest muted-on">${ooo ? 'Xidmətdən kənar' : STATE_LABEL[r.state]}</div>
+           <div class="tile-meta">${guestsText(who)} nəf. · ${who.kind === 'stay' ? `${timeOf(who.due_at)}-dək` : `çıxış ${fmtShort(who.check_out)}`}</div>`
+        : `<div class="tile-guest muted-on">${ooo ? 'Xidmətdən kənar' : dirty ? 'Çirkli' : STATE_LABEL[r.state]}</div>
            <div class="tile-meta">${r.type !== 'Standart' ? `${esc(r.type)} · ` : ''}${money(r.rate)}</div>`}
     </button>`;
 }
@@ -119,11 +125,24 @@ async function roomPanel(r, date, todayStr) {
   const guests = can('reservations.view');
   const desk = can('checkinout');
   const upcoming = guests
-    ? (await get(`/reservations?status=booked,checked_in&from=${todayStr}`)).filter((x) => x.room_id === r.id).slice(0, 5)
+    ? (await get(`/reservations?status=booked,checked_in&from=${todayStr}`).catch((e) => { if (e.network) return []; throw e; })).filter((x) => x.room_id === r.id).slice(0, 5)
     : [];
   const isToday = date === todayStr;
   // Without permission to see guests, the map only says when the room is taken.
-  const stay = (x, label) => x && !guests ? `
+  // A 12-hour stay: times instead of dates, and its own actions.
+  const short = (x) => `
+    <div class="panel-stay">
+      <div class="panel-stay-head"><span class="label">Hazırda otaqda · 12 saatlıq</span>${x.overdue ? '<span class="badge st-no_show">vaxtı keçib</span>' : ''}</div>
+      ${guests ? `<button type="button" class="name link-name" data-stay-open>${esc(x.guest_name)}</button>` : ''}
+      <div class="meta">giriş ${fmtStamp(x.started_at)} → çıxış ${fmtStamp(x.due_at)} · ${guestsText(x)} nəf.${guests && x.phone ? ` · ${esc(x.phone)}` : ''}</div>
+      ${desk && guests ? `<div class="row-actions">
+        <button class="btn small" data-stay-out>Çıxış et</button>
+        <button class="btn small ghost" data-stay-open>Məlumat</button>
+        <button class="btn small ghost" data-stay-extend>Uzat</button>
+        <button class="btn small ghost" data-stay-pay>Ödəniş</button>
+      </div>` : ''}
+    </div>`;
+  const stay = (x, label) => x?.kind === 'stay' ? short(x) : x && !guests ? `
     <div class="panel-stay">
       <div class="panel-stay-head"><span class="label">${label}</span>${statusBadge(x.status)}</div>
       <div class="meta">${fmtDate(x.check_in)} → ${fmtDate(x.check_out)} · ${guestsText(x)} nəf.</div>
@@ -158,12 +177,19 @@ async function roomPanel(r, date, todayStr) {
           <h4>Növbəti rezervasiyalar</h4>
           <ul class="mini-list">${upcoming.map((x) => `
             <li><a href="#/reservations/${x.id}" data-close>${fmtShort(x.check_in)} → ${fmtShort(x.check_out)}</a> ${esc(x.guest_name)}</li>`).join('')}</ul>` : ''}
-        ${can('reservations.edit') ? `<footer class="modal-foot">
-          <button type="button" class="btn primary" data-new>+ Bu otağı bron et</button>
+        ${can('reservations.edit') || (desk && isToday && !r.occupant) ? `<footer class="modal-foot">
+          ${desk && isToday && !r.occupant && r.housekeeping !== 'out_of_order' ? '<button type="button" class="btn primary" data-walkin>+ 12 saatlıq giriş</button>' : ''}
+          ${can('reservations.edit') ? `<button type="button" class="btn ${desk && isToday && !r.occupant ? '' : 'primary'}" data-new>Bron et</button>` : ''}
         </footer>` : ''}
       </div>`,
     onMount(el, close) {
       el.querySelectorAll('[data-hk]').forEach((b) => b.addEventListener('click', () => { close(); setHousekeeping(r.id, b.dataset.hk); }));
+      el.querySelector('[data-walkin]')?.addEventListener('click', () => { close(); openStayForm({ room_id: r.id }); });
+      const occ = { ...r.occupant, room_number: r.number };
+      el.querySelectorAll('[data-stay-open]').forEach((b) => b.addEventListener('click', () => { close(); openStayDetails(occ.id); }));
+      el.querySelector('[data-stay-out]')?.addEventListener('click', () => { close(); checkoutStay(occ); });
+      el.querySelector('[data-stay-extend]')?.addEventListener('click', () => { close(); openStayExtend(occ, r.rate); });
+      el.querySelector('[data-stay-pay]')?.addEventListener('click', () => { close(); openStayPayment(occ); });
       el.querySelector('[data-new]')?.addEventListener('click', () => {
         close();
         openReservationForm({ room_id: r.id, check_in: date >= todayStr ? date : todayStr });
@@ -185,8 +211,8 @@ async function timeline(el, ctx) {
   const start = isDate(ctx.query.start) ? ctx.query.start : addDays(t, -1);
   const days = [7, 14, 30].includes(Number(ctx.query.days)) ? Number(ctx.query.days) : 14;
   const end = addDays(start, days); // exclusive
-  const [rooms, res] = await Promise.all([
-    get('/rooms'),
+  const [rooms, stays, res] = await Promise.all([
+    get('/rooms'), get(`/stays/calendar?from=${start}&to=${addDays(end, -1)}`),
     get(`/reservations?status=booked,checked_in,checked_out&from=${start}&to=${addDays(end, -1)}`),
   ]);
   if (!ctx.isCurrent()) return;
@@ -209,12 +235,27 @@ async function timeline(el, ctx) {
                  style="grid-column:${s + 2} / ${e + 2}" href="#/reservations/${r.id}"
                  title="${esc(r.guest_name)} · ${fmtShort(r.check_in)} → ${fmtShort(r.check_out)}">${esc(r.guest_name)}</a>`;
     }).join('');
+    // 12-hour guests: those of the same days share a bar; beside a booking of these days it is a thin one below it.
+    const groups = [];
+    for (const x of stays.filter((y) => y.room_id === room.id)) {
+      const s = Math.max(0, nightsBetween(start, x.started_at.slice(0, 10)));
+      const e = Math.min(days, Math.max(s + 1, nightsBetween(start, (x.ended_at || x.due_at).slice(0, 10))));
+      const last = groups.at(-1);
+      if (e <= s) continue;
+      if (last && s < last.e) { last.list.push(x); last.e = Math.max(last.e, e); } else groups.push({ s, e, list: [x] });
+    }
+    const short = groups.map(({ s, e, list }) => {
+      const now = list.find((x) => x.status === 'in');
+      const both = res.some((r) => r.room_id === room.id && nightsBetween(start, r.check_in) < e && nightsBetween(start, r.check_out) > s);
+      return `<button type="button" class="tl-bar tl-stay ${now ? 'st-occupied' : 'st-past'} ${both ? 'thin' : ''}" style="grid-column:${s + 2} / ${e + 2}" data-stay="${(now || list.at(-1)).id}"
+        title="12 saatlıq: ${esc(list.map((x) => `${x.guest_name} ${fmtShort(x.started_at.slice(0, 10))} ${timeOf(x.started_at)} → ${timeOf(x.ended_at || x.due_at)}`).join('; '))}">${both ? '' : list.length > 1 ? `${list.length} giriş` : esc(list[0].guest_name)}</button>`;
+    }).join('');
     return `
       <div class="tl-row" style="${cols}">
         <div class="tl-label"><strong>${esc(room.number)}</strong><span>${esc(room.type)}</span>
           ${room.housekeeping !== 'clean' ? `<i class="hk-dot ${room.housekeeping}" title="${HK[room.housekeeping]}"></i>` : ''}</div>
         ${dates.map((d, i) => `<button class="tl-cell ${dayClass(d)}" style="grid-column:${i + 2}" data-room="${room.id}" data-day="${d}" ${canBook ? `title="Otaq ${esc(room.number)} — ${fmtShort(d)} gecəsindən bron et"` : ''} ${d < t || !canBook ? 'disabled' : ''}></button>`).join('')}
-        ${bars}
+        ${bars}${short}
       </div>`;
   };
 
@@ -249,6 +290,7 @@ async function timeline(el, ctx) {
   el.querySelector('[data-date]').addEventListener('change', (e) => isDate(e.target.value) && go({ start: e.target.value }));
   el.querySelector('[data-today]').addEventListener('click', () => go({ start: addDays(t, -1) }));
   el.querySelectorAll('[data-days]').forEach((b) => b.addEventListener('click', () => go({ days: b.dataset.days })));
+  el.querySelectorAll('[data-stay]').forEach((b) => b.addEventListener('click', () => openStayDetails(Number(b.dataset.stay))));
   el.querySelectorAll('.tl-cell').forEach((c) => c.addEventListener('click', () =>
     openReservationForm({ room_id: Number(c.dataset.room), check_in: c.dataset.day })));
 }

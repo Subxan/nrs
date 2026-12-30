@@ -8,6 +8,8 @@
   "scripts": {
     "start": "node server.js",
     "user": "node scripts/user.js",
+    "demo-staff": "node scripts/demo-staff.js",
+    "demo-guests": "node scripts/demo-guests.js",
     "test": "node --test"
   }
 }

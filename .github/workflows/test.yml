@@ -1,0 +1,29 @@
+# Runs the test suite on every push and pull request. No packages to install: the app has no dependencies.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux like the hosting server; Windows like the reception computer.
+        os: [ubuntu-latest, windows-latest]
+    env:
+      TZ: Asia/Baku
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --version
+      - run: npm test
