@@ -8,10 +8,17 @@ const DOTS = { 80: 576, 58: 384 }; // printable dots across the paper, 8 to a mi
 
 export const directPrinter = () => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } };
 export const setDirectPrinter = (name) => { try { if (name) localStorage.setItem(KEY, name); else localStorage.removeItem(KEY); } catch { /* private mode */ } };
-// Orders go to the kitchen's or the bar's own printer when this computer has one chosen, otherwise to the receipt printer.
+// Orders go to the kitchen's or the bar's own printer of this computer. RECEIPT: said to have none, so they come out of the
+// receipt printer. Not chosen yet ('') is not the same: sent to the receipt printer in silence, the kitchen waits for nothing.
+export const RECEIPT = '=';
 export const ownPrinter = (station) => { try { return localStorage.getItem(`${KEY}:${station}`) || ''; } catch { return ''; } };
 export const setOwnPrinter = (station, name) => { try { if (name) localStorage.setItem(`${KEY}:${station}`, name); else localStorage.removeItem(`${KEY}:${station}`); } catch { /* private mode */ } };
-export const stationPrinter = (station) => ownPrinter(station) || directPrinter();
+/** Which of these names is it surely? One that fits, not two. */
+export const PRINTER_NAMES = { receipt: /kassa|xp-|xprinter|pos-?\d/i, kitchen: /m[eə]tb[eə]x|mutfak|kitchen|kuxn/i, bar: /^bar\b/i };
+export function guessPrinter(kind, names) {
+  const fit = names.filter((n) => PRINTER_NAMES[kind].test(n));
+  return fit.length === 1 ? fit[0] : '';
+}
 
 export class NoHelper extends Error {}
 

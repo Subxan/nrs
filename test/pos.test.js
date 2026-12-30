@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { billTotal, billText, parseList, parseMenu } from '../public/js/posMath.js';
-import { escpos, toBits } from '../public/js/printer.js';
+import { escpos, toBits, guessPrinter } from '../public/js/printer.js';
 
 const PORT = 3984;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-pos-'));
@@ -79,6 +79,15 @@ test('the receipt as the printer takes it: strips of dots, then the cut; the hel
   const helper = fs.readFileSync(new URL('../public/printer/nrs-cap.txt', import.meta.url), 'latin1');
   assert.match(helper, /^<# :/); assert.equal(helper.split('__ORIGIN__').length, 2);
   assert.ok(/^[\x00-\x7f]*$/.test(helper));
+  const code = helper.split('\n').filter((l) => !l.startsWith('#')).join('\n');
+  assert.doesNotMatch(code, /PSCommandPath|ConvertTo-Json|CimInstance|CopyTo|new \w+ \{/, 'Windows 7 has PowerShell 2');
+});
+
+test('the kitchen\'s and the bar\'s printers are known by their names, never guessed between two', () => {
+  const names = ['KASSA', 'METBEX', 'BAR', 'Microsoft Print to PDF'];
+  assert.deepEqual(['receipt', 'kitchen', 'bar'].map((k) => guessPrinter(k, names)), ['KASSA', 'METBEX', 'BAR']);
+  assert.equal(guessPrinter('kitchen', ['KASSA', 'Mətbəx (köhnə)', 'METBEX']), '');
+  assert.equal(guessPrinter('kitchen', ['KASSA']), '');
 });
 
 test('the menu: the twelve groups are there; managers change it, reception only reads', async () => {

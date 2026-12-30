@@ -8,7 +8,7 @@ import { icon } from '../icons.js';
 import { changed } from '../actions.js';
 import { billTotal, lineSum, parseMenu, QTY } from '../posMath.js';
 import { printBill, printOrder, printTrial } from '../slip.js';
-import { directPrinter, setDirectPrinter, ownPrinter, setOwnPrinter, stationPrinter, helperPrinters, downloadHelper } from '../printer.js';
+import { directPrinter, setDirectPrinter, ownPrinter, setOwnPrinter, guessPrinter, RECEIPT, helperPrinters, downloadHelper } from '../printer.js';
 
 const CUR = 'pos:cur';
 const STATIONS = { kitchen: 'Mətbəx', bar: 'Bar', '': 'Çap olunmur' }; // where a category's orders are printed
@@ -103,18 +103,16 @@ const tabs = (on) => (can('finance') ? `<div class="seg" role="tablist">${[['', 
 const redraw = () => window.dispatchEvent(new Event('data-changed'));
 
 /** This computer's printers: the helper program, the receipt, kitchen and bar printers, trial slips. */
-function printerForm() {
+function printerForm(why = '') {
   const now = { receipt: directPrinter(), kitchen: ownPrinter('kitchen'), bar: ownPrinter('bar') };
   const LABELS = { receipt: 'Çek printeri', kitchen: 'Mətbəx printeri', bar: 'Bar printeri' };
-  const GUESS = { receipt: /kassa|xp-|xprinter|pos-?\d/i, kitchen: /m[eə]tb[eə]x|mutfak|kitchen|kuxn/i, bar: /^bar\b/i };
-  const none = (k) => (k === 'receipt' ? 'seçilməyib' : 'ayrıca printer yoxdur, çek printerindən çıxsın');
-  const list = (k, names, on) => `<option value="">${none(k)}</option>${options(Object.fromEntries(names.map((n) => [n, n])), on)}`;
+  const list = (k, names, on) => `<option value="">seçilməyib</option>${k === 'receipt' ? '' : `<option value="${RECEIPT}" ${on === RECEIPT ? 'selected' : ''}>ayrıca printer yoxdur, çek printerindən çıxsın</option>`}${options(Object.fromEntries(names.map((n) => [n, n])), on)}`;
   openModal({ title: 'Printerlər', icon: 'printer', subtitle: now.receipt ? `Bu kompüterdə çek birbaşa "${now.receipt}" printerinə gedir` : 'Bu kompüterdə çek Chrome-un çap pəncərəsi ilə çıxır',
-    body: `<form class="form"><p>1. Çap köməkçisini yükləyin və açın. Bu kompüterdə bir dəfə etmək kifayətdir.</p>
+    body: `<form class="form">${why ? `<div class="alert warn">${icon('alert')}<div><strong>Sifariş çap olunmadı</strong><div>${esc(why)}</div></div></div>` : ''}<p>1. Çap köməkçisini yükləyin və açın. Bu kompüterdə bir dəfə etmək kifayətdir.</p>
       <div class="btn-row"><button type="button" class="btn" data-helper>${icon('download')} Köməkçini yüklə</button></div>
       <p>2. Printerləri seçin. Chrome icazə soruşsa, icazə verin.</p>
       <div class="btn-row"><button type="button" class="btn" data-list>Printerləri göstər</button></div>
-      ${Object.entries(LABELS).map(([k, l]) => `<label class="field"><span>${l}</span><select name="${k}">${list(k, now[k] ? [now[k]] : [], now[k])}</select></label>`).join('')}
+      ${Object.entries(LABELS).map(([k, l]) => `<label class="field"><span>${l}</span><select name="${k}">${list(k, now[k] && now[k] !== RECEIPT ? [now[k]] : [], now[k])}</select></label>`).join('')}
       <div class="form-error" hidden></div>
       <footer class="modal-foot">${now.receipt ? '<button type="button" class="btn" data-off>Birbaşa çapı söndür</button>' : ''}<button type="submit" class="btn primary">Yadda saxla və sınaq çap et</button></footer></form>`,
     onMount(m, close) {
@@ -124,15 +122,15 @@ function printerForm() {
       m.querySelector('[data-list]').addEventListener('click', async () => {
         try {
           const names = await helperPrinters();
-          for (const k of Object.keys(LABELS)) f[k].innerHTML = list(k, names, f[k].value || names.find((n) => GUESS[k].test(n)) || (k === 'receipt' ? names[0] : ''));
+          for (const k of Object.keys(LABELS)) f[k].innerHTML = list(k, names, f[k].value || guessPrinter(k, names) || (k === 'receipt' ? names[0] : ''));
         } catch (e) { toast(e.message, 'error'); }
       });
       handleForm(f, async (v) => {
-        if (!v.receipt) throw new Error('Əvvəlcə "Printerləri göstər" basıb çek printerini seçin');
+        if (!v.receipt && !Object.values(v).includes(RECEIPT)) throw new Error('Əvvəlcə "Printerləri göstər" basıb çek printerini seçin');
         // One that doesn't answer doesn't keep the others from being saved.
         const bad = [];
         for (const k of Object.keys(LABELS)) {
-          if (v[k]) try { await printTrial(v[k], LABELS[k]); } catch (e) { bad.push(`${LABELS[k]}: ${e.message}`); continue; }
+          if (v[k] && v[k] !== RECEIPT) try { await printTrial(v[k], LABELS[k]); } catch (e) { bad.push(`${LABELS[k]}: ${e.message}`); continue; }
           if (k === 'receipt') setDirectPrinter(v[k]); else setOwnPrinter(k, v[k]);
         }
         if (bad.length) throw new Error(bad.join(' '));
@@ -204,7 +202,7 @@ function places(el, { checks, guests, shift, orders = [] }) {
       places(el, { checks: { ...checks, closed: [...checks.closed, ...more], closed_count: more.length < 100 ? 0 : checks.closed_count }, guests, shift, orders });
     } catch (x) { toast(x.message, 'error'); }
   });
-  el.querySelector('[data-printer]').addEventListener('click', printerForm);
+  el.querySelector('[data-printer]').addEventListener('click', () => printerForm());
   el.querySelector('[data-walk]').addEventListener('click', () => begin({}));
   el.querySelectorAll('[data-guest]').forEach((b) => b.addEventListener('click', () => {
     const g = guests[b.dataset.guest];
@@ -407,16 +405,29 @@ function saleScreen(el, { guests }) {
   /** Prints it, each place on its own printer. given: the lines that came out; a printer that failed keeps its own for later. */
   async function tell(told) {
     const jobs = new Map(); // printer → what it gets
+    const missing = [];
+    for (const where of new Set(told.map((x) => x.where).filter(Boolean))) {
+      if (ownPrinter(where)) continue;
+      // Not chosen on this computer yet: the one Windows calls METBEX or BAR is it. Never the receipt printer in silence.
+      const found = guessPrinter(where, await helperPrinters().catch(() => []));
+      if (found) { setOwnPrinter(where, found); toast(`${STATIONS[where]} printeri seçildi: ${found}`); } else missing.push(where);
+    }
     for (const { l, where, more } of told) {
-      if (!where) continue;
-      const p = stationPrinter(where);
+      if (!where || missing.includes(where)) continue;
+      const own = ownPrinter(where); const p = own === RECEIPT ? directPrinter() : own;
       if (!jobs.has(p)) jobs.set(p, { names: new Set(), lines: [] });
       const j = jobs.get(p); j.names.add(STATIONS[where].toLocaleUpperCase('az')); j.lines.push({ ...structuredClone(l), qty: Math.abs(more), cancel: more < 0 });
     }
     const out = { given: new Set(), names: [], bad: [], direct: !jobs.has('') };
     for (const [printer, j] of jobs) {
       const name = [...j.names].join(' + ');
-      try { await printOrder(cur, name, j.lines, nowStamp(), duty(), printer); j.lines.forEach((l) => out.given.add(l.uid)); out.names.push(name); } catch (e) { out.bad.push(`${name}: ${e.message}`); }
+      const shared = !printer || printer === directPrinter() || j.names.size > 1;
+      try { await printOrder(cur, shared ? name : '', j.lines, nowStamp(), duty(), printer); j.lines.forEach((l) => out.given.add(l.uid)); out.names.push(name); } catch (e) { out.bad.push(`${name}: ${e.message}`); }
+    }
+    if (missing.length) {
+      const names = missing.map((w) => STATIONS[w]).join(', ');
+      out.bad.push(`${names}: bu kompüterdə printer seçilməyib`);
+      printerForm(`${names} üçün bu kompüterdə printer seçilməyib. Seçib yadda saxlayın, sonra yenidən "Mətbəxə" basın.`);
     }
     return out;
   }

@@ -13,10 +13,12 @@ exit /b
 #>
 # Listens on this computer only (localhost) and takes print jobs only from the hotel program's own page.
 # Kept in plain ASCII: Windows PowerShell reads a file without a mark as the old code page.
+# Only what PowerShell 2 (Windows 7 as it comes) knows: no ConvertTo-Json, Get-CimInstance, $PSCommandPath or Stream.CopyTo.
 param([int]$Port = 9110, [switch]$Startup, [string]$OutFile = '')
 $ErrorActionPreference = 'Stop'
 $Origin = '__ORIGIN__'
 $MaxBytes = 4MB
+$Me = $MyInvocation.MyCommand.Path
 
 Add-Type -TypeDefinition @'
 using System;
@@ -37,7 +39,9 @@ public static class NrsRaw {
     IntPtr h;
     Need(OpenPrinterW(printer, out h, IntPtr.Zero));
     try {
-      Need(StartDocPrinterW(h, 1, new DocInfo { Name = "NRS", Type = "RAW", Output = output }) != 0);
+      DocInfo doc = new DocInfo();
+      doc.Name = "NRS"; doc.Type = "RAW"; doc.Output = output;
+      Need(StartDocPrinterW(h, 1, doc) != 0);
       try {
         Need(StartPagePrinter(h));
         int done;
@@ -53,7 +57,7 @@ public static class NrsRaw {
 if ($Startup) {
   $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) 'NRS cap.lnk'))
   $link.TargetPath = 'powershell.exe'
-  $link.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '"'
+  $link.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $Me + '"'
   $link.WindowStyle = 7
   $link.Save()
 }
@@ -64,8 +68,15 @@ try { $listener.Start() } catch { Write-Host "Already running, or port $Port is 
 $Host.UI.RawUI.WindowTitle = 'NRS cap'
 Write-Host "NRS cap komekcisi isleyir ($Origin). Bu pencereni baglamayin, kicildin."
 
-function Reply($ctx, [int]$status, $value) {
-  $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $value -Compress))
+function Quote([string]$s) {
+  $b = New-Object Text.StringBuilder
+  foreach ($c in $s.ToCharArray()) {
+    if ([int]$c -lt 32 -or [int]$c -gt 126 -or $c -eq '"' -or $c -eq '\') { [void]$b.Append('\u' + ([int]$c).ToString('x4')) } else { [void]$b.Append($c) }
+  }
+  '"' + $b.ToString() + '"'
+}
+function Reply($ctx, [int]$status, [string]$json) {
+  $bytes = [Text.Encoding]::UTF8.GetBytes($json)
   $ctx.Response.StatusCode = $status
   $ctx.Response.ContentType = 'application/json; charset=utf-8'
   $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
@@ -75,7 +86,7 @@ while ($listener.IsListening) {
   $ctx = $listener.GetContext()
   try {
     $req = $ctx.Request
-    if ($req.Headers['Origin'] -cne $Origin) { Reply $ctx 403 @{ error = 'origin' }; continue }
+    if ($req.Headers['Origin'] -cne $Origin) { Reply $ctx 403 '{"error":"origin"}'; continue }
     $h = $ctx.Response.Headers
     $h.Add('Access-Control-Allow-Origin', $Origin)
     $h.Add('Vary', 'Origin')
@@ -85,19 +96,20 @@ while ($listener.IsListening) {
       $h.Add('Access-Control-Allow-Private-Network', 'true')
       $ctx.Response.StatusCode = 204
     } elseif ($req.HttpMethod -eq 'GET' -and $req.Url.AbsolutePath -eq '/printers') {
-      Reply $ctx 200 @{ printers = @(Get-CimInstance Win32_Printer | ForEach-Object { $_.Name }) }
+      Reply $ctx 200 ('{"printers":[' + (@(Get-WmiObject Win32_Printer | ForEach-Object { Quote $_.Name }) -join ',') + ']}')
     } elseif ($req.HttpMethod -eq 'POST' -and $req.Url.AbsolutePath -eq '/print' -and $req.RawUrl -match '\?printer=([^&]+)$') {
       $printer = [Uri]::UnescapeDataString($Matches[1])
-      if ($req.ContentLength64 -le 0 -or $req.ContentLength64 -gt $MaxBytes) { Reply $ctx 413 @{ error = 'size' }; continue }
+      if ($req.ContentLength64 -le 0 -or $req.ContentLength64 -gt $MaxBytes) { Reply $ctx 413 '{"error":"size"}'; continue }
       $body = New-Object IO.MemoryStream
-      $req.InputStream.CopyTo($body)
+      $part = New-Object byte[] 65536
+      while (($n = $req.InputStream.Read($part, 0, $part.Length)) -gt 0) { $body.Write($part, 0, $n) }
       $out = $null; if ($OutFile) { $out = $OutFile }
       [NrsRaw]::Send($printer, $body.ToArray(), $out)
       Write-Host "$(Get-Date -Format 'HH:mm:ss') $printer, $($body.Length) bytes"
-      Reply $ctx 200 @{ ok = $true }
-    } else { Reply $ctx 404 @{ error = 'not found' } }
+      Reply $ctx 200 '{"ok":true}'
+    } else { Reply $ctx 404 '{"error":"not found"}' }
   } catch {
     Write-Host "Error: $($_.Exception.Message)"
-    try { Reply $ctx 500 @{ error = "$($_.Exception.GetBaseException().Message)" } } catch { }
+    try { Reply $ctx 500 ('{"error":' + (Quote $_.Exception.GetBaseException().Message) + '}') } catch { }
   } finally { try { $ctx.Response.Close() } catch { } }
 }

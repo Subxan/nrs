@@ -1170,6 +1170,10 @@ body.net-bar-on.on-pos .alert-stack { bottom: 60px; }
 .s-line span:nth-child(n+2) { text-align: right; }
 .s-total { font-size: 16px; font-weight: 700; } .w58 .s-total { font-size: 13px; }
 .s-dish { font-size: 17px; font-weight: 700; margin: 4px 0; } .s-dish em { display: block; font-size: 13px; }
+#slip .k-slip { font: 14px/1.35 Consolas, "Courier New", monospace; } #slip.w58 .k-slip { font-size: 11px; }
+#slip .k-info { display: grid; grid-template-columns: 11ch 1fr; }
+#slip .k-line { display: grid; grid-template-columns: 1fr max-content; gap: 10px; overflow-wrap: anywhere; }
+#slip .k-dish { font-size: 1.15em; font-weight: 700; margin: 3px 0; } #slip .k-dish em { display: block; font-size: .85em; }
 .s-sign { margin-top: 30px; border-top: 1px solid #000; text-align: center; }
 @media print {
   /* What browser extensions add beside the body too. */

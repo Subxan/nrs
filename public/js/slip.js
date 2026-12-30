@@ -67,11 +67,18 @@ export function printBill(c, now, user) {
     ${settings.receipt_note ? `<div class="s-note">${esc(settings.receipt_note)}</div>` : ''}`);
 }
 
-/** An order for the kitchen or the bar. With a printer named it throws when that doesn't take it, so the order isn't taken for given. */
+/** An order for the kitchen or the bar, laid out like the slips the kitchen has always had. title: only where one printer serves
+ *  more than one place. With a printer named it throws when that doesn't take it, so the order isn't taken for given. */
 export async function printOrder(c, name, lines, now, user, printer) {
-  const html = `<div class="s-title">${esc(name)}</div>${head(c, now, user)}<hr>
-    ${lines.map((l) => `<div class="s-dish">${l.cancel ? 'LƏĞV: ' : ''}${QTY(l.qty)} × ${esc(l.name)}${l.note ? `<em>${esc(l.note)}</em>` : ''}</div>`).join('')}
-    ${c.note ? `<hr><div class="s-dish">${esc(c.note)}</div>` : ''}`;
+  const info = (label, v) => `<div class="k-info"><span>${label}</span><span>: ${esc(v)}</span></div>`;
+  const line = (a, b, cls = '') => `<div class="k-line ${cls}"><span>${a}</span><span>${b}</span></div>`;
+  const html = `<div class="k-slip">${name ? `<div class="s-title">${esc(name)}</div>` : ''}
+    ${info('Tarix-Saat', when(now))}${c.id ? info('Çek No', c.id) : ''}
+    ${c.room_number ? info('Otaq', c.room_number) : info('Masa', c.place || 'Otaqsız satış')}
+    ${info('Ofisiant', c.waiter || personName(user))}
+    <br>${line('Məhsul', 'Miqdar')}<hr>
+    ${lines.map((l) => line(`${l.cancel ? 'LƏĞV: ' : ''}${esc(l.name)}${l.note ? `<em>${esc(l.note)}</em>` : ''}`, `${QTY(l.qty)} ədəd`, 'k-dish')).join('')}<hr>
+    ${c.note ? `<div>${esc(c.note)}</div>` : ''}</div>`;
   if (!printer) { await print(html, false); return; }
   const el = put(html);
   try { await printDirect(el, paper(), printer); } finally { el.remove(); }
