@@ -6,8 +6,8 @@
 //   the old /api/users) get one the next time the list is read.
 // - A person with a login and one without whose names read the same ("aynure" / "Aynurə") are shown as a
 //   possible duplicate; an administrator merges them or marks them as different people.
-import { db, tx } from './db.js';
-import { HttpError, str, int } from './util.js';
+import { db, tx, freshId } from './db.js';
+import { HttpError, str, int, cents } from './util.js';
 import { can, createUser, setPassword, setUserGroup, deleteUser, listGroups, userCount } from './auth.js';
 import './shifts.js'; // creates the staff table
 
@@ -46,7 +46,7 @@ export function ensureStaffForUsers() {
       if (match) { db.prepare('UPDATE staff SET user_id = ? WHERE id = ?').run(u.id, match.id); continue; }
       let name = pretty(u.username);
       if (db.prepare('SELECT 1 FROM staff WHERE name = ?').get(name)) name = `${name} (${u.username})`;
-      db.prepare('INSERT INTO staff(name, role, daily_wage, active, user_id) VALUES (?, ?, 0, 1, ?)').run(name, u.group_name, u.id);
+      db.prepare('INSERT INTO staff(id, name, role, daily_wage, active, user_id) VALUES (?, ?, ?, 0, 1, ?)').run(freshId('staff'), name, u.group_name, u.id);
     }
   });
 }
@@ -63,7 +63,7 @@ function staffInput(b, ex = {}) {
   return {
     name,
     role: b.role === undefined ? ex.role || '' : str(b.role, 60),
-    daily_wage: b.daily_wage === undefined ? ex.daily_wage || 0 : int(b.daily_wage, 'Gündəlik əmək haqqı', { min: 0, def: 0 }),
+    daily_wage: b.daily_wage === undefined ? ex.daily_wage || 0 : cents(b.daily_wage, 'Gündəlik əmək haqqı', { def: 0 }),
     active: b.active === undefined ? (ex.active ?? 1) : (b.active === false || b.active === 0 || b.active === '0' ? 0 : 1),
   };
 }
@@ -74,7 +74,7 @@ const unique = (fn) => {
   }
 };
 
-export function registerStaffRoutes({ route, forbidden }) {
+export function registerStaffRoutes({ route, forbidden, groupFor }) {
   const isAdmin = (user) => !user || can(user, 'admin');
   const needAdmin = (user) => { if (!isAdmin(user)) throw new HttpError(403, 'Sistemə girişi yalnız administrator idarə edir', 'forbidden'); };
   const staffById = (id) => {
@@ -123,10 +123,10 @@ export function registerStaffRoutes({ route, forbidden }) {
     let userId = null;
     if (body.login) {
       needAdmin(user);
-      userId = createUser(body.login.username, body.login.password, body.login.group_id ? int(body.login.group_id, 'Qrup', { min: 1 }) : null).id;
+      userId = createUser(body.login.username, body.login.password, groupFor(body.login.group_id)).id;
     }
-    const { lastInsertRowid } = unique(() => db.prepare('INSERT INTO staff(name, role, daily_wage, active, user_id) VALUES (?, ?, ?, ?, ?)')
-      .run(s.name, s.role, s.daily_wage, 1, userId));
+    const { lastInsertRowid } = unique(() => db.prepare('INSERT INTO staff(id, name, role, daily_wage, active, user_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(freshId('staff'), s.name, s.role, s.daily_wage, 1, userId));
     return { ...db.prepare('SELECT * FROM staff WHERE id = ?').get(lastInsertRowid), first_login: !!userId && userCount() === 1 };
   }));
 
@@ -150,7 +150,7 @@ export function registerStaffRoutes({ route, forbidden }) {
       needAdmin(user);
       const groupId = body.login.group_id ? int(body.login.group_id, 'Qrup', { min: 1 }) : null;
       if (!ex.user_id) {
-        const u = createUser(body.login.username, body.login.password, groupId);
+        const u = createUser(body.login.username, body.login.password, groupFor(groupId));
         db.prepare('UPDATE staff SET user_id = ? WHERE id = ?').run(u.id, ex.id);
       } else if (groupId) {
         const cur = db.prepare('SELECT group_id FROM users WHERE id = ?').get(ex.user_id);

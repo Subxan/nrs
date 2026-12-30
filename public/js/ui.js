@@ -23,6 +23,7 @@ export const PERMISSIONS = {
   'reservations.edit': ['Rezervasiya etmək', 'yeni bron, düzəliş, ləğv, gəlmədi'],
   checkinout: ['Giriş və çıxış', 'qonağı yerləşdirmək və yola salmaq, 12 saatlıq qalma, çıxışda ödəniş'],
   shift: ['Növbə və kassa', 'növbəni açıb-bağlamaq, restoran, gündəlik xərc və əmək haqqı'],
+  orders: ['Sifariş götürmək', 'ofisiantın telefonu: otağa və masaya sifariş yazır, pul və qonaq adı görmür'],
   folio: ['Qonaq hesabı', 'hesablama, ödəniş, beh və geri qaytarma'],
   housekeeping: ['Təmizlik', 'otağı təmiz / çirkli / xidmətdən kənar qeyd etmək'],
   finance: ['Maliyyə', 'hesabatlar, kassa, digər gəlir və xərclər'],

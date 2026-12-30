@@ -1,7 +1,8 @@
 // Due-soon alerts: 15 minutes before a 12-hour stay ends, and again when its time has run out, reception
 // gets a card in the corner (with a short sound, and a desktop notification if allowed) with Uzat / Çıxış.
-import { get } from './api.js';
-import { esc, can, timeOf, nowStamp } from './ui.js';
+import { get, post } from './api.js';
+import { QTY } from './posMath.js';
+import { esc, can, timeOf, nowStamp, toast } from './ui.js';
 import { openStayExtend, checkoutStay } from './stays.js';
 import { setHousekeeping } from './actions.js';
 import { refreshKept } from './outbox.js';
@@ -11,6 +12,7 @@ const seen = new Set(JSON.parse(sessionStorage.getItem('alerts-seen') || '[]'));
 const remember = (key) => { seen.add(key); sessionStorage.setItem('alerts-seen', JSON.stringify([...seen].slice(-300))); };
 let stack;
 let timer;
+let orderTimer;
 let lastStays = [];
 let lastRoomSig = null;
 
@@ -144,6 +146,50 @@ async function checkRooms() {
   for (const a of mine) showReady(a);
 }
 
+// ---- a waiter's order has arrived (views/order.js): a card and a sound at the desk, nothing is printed
+let lastOrders = null;
+const rung = new Set();
+window.addEventListener('orders-seen', () => checkOrders());
+async function checkOrders() {
+  if (loggedOut() || !can('shift')) return;
+  let list;
+  try { list = await get('/orders/new?card=1'); } catch { return; }
+  const keys = new Set(list.map((o) => o.uid));
+  stack.querySelectorAll('.alert-card[data-order]').forEach((c) => { if (!keys.has(c.dataset.order)) c.remove(); });
+  let fresh = false;
+  for (const o of list) {
+    if (stack.querySelector(`[data-order="${CSS.escape(o.uid)}"]`) || seen.has(`order|${o.uid}`)) continue;
+    if (!rung.has(o.uid)) { rung.add(o.uid); fresh = true; }
+    if (location.hash === '#/pos' && document.querySelector('[data-pos-places]')) continue; // the page itself has it on top
+    const text = o.lines.filter((l) => l.state !== 'void').map((l) => `${l.qty === 100 ? '' : `${QTY(l.qty)} × `}${l.name}${l.note ? ` (${l.note})` : ''}`).join(', ');
+    const card = document.createElement('div');
+    card.className = 'alert-card good';
+    card.dataset.order = o.uid;
+    card.setAttribute('role', 'alert');
+    card.innerHTML = `<h3>Yeni sifariş: ${esc(o.place)}</h3><p>${esc(text)}<br>${timeOf(o.at)} · ${esc(o.waiter)}</p>
+      <div class="btn-row"><button class="btn small primary" data-x="ok">Qəbul et</button><button class="btn small" data-x="open">Restorana bax</button><button class="btn small ghost" data-x="close">Bağla</button>${askButton()}</div>`;
+    card.addEventListener('click', async (e) => {
+      const x = e.target.closest('[data-x]')?.dataset.x;
+      if (!x) return;
+      if (x === 'notify') { await Notification.requestPermission(); e.target.remove(); return; }
+      if (x === 'ok') {
+        try { await post('/orders/seen', { uid: o.uid }); } catch (err) { toast(err.message, 'error'); return; }
+        if (location.hash.startsWith('#/pos')) window.dispatchEvent(new Event('data-changed'));
+      }
+      remember(`order|${o.uid}`);
+      card.remove();
+      if (x === 'open') location.hash = '#/pos';
+    });
+    stack.append(card);
+    notify(`Yeni sifariş: ${o.place}`, text, `order|${o.uid}`, '/#/pos');
+  }
+  if (fresh) beep();
+  // The sales screen shows it by itself, unless a window is open on it.
+  const sig = [...keys].join(',');
+  if (lastOrders !== null && sig !== lastOrders && location.hash.startsWith('#/pos') && !document.querySelector('.modal-backdrop')) window.dispatchEvent(new Event('data-changed'));
+  lastOrders = sig;
+}
+
 let ticks = 0;
 async function check(tick) {
   checkRooms();
@@ -178,6 +224,9 @@ export function startAlerts() {
     document.body.append(stack);
     window.addEventListener('data-changed', () => setTimeout(check, 300, false));
   }
+  clearInterval(orderTimer);
+  orderTimer = setInterval(checkOrders, 10 * 1000);
+  checkOrders();
   clearInterval(timer);
   timer = setInterval(check, 30 * 1000, true); // a waiting guest reaches housekeeping within half a minute
   check();

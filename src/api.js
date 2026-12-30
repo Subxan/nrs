@@ -1,22 +1,25 @@
 import { db, tx, getSettings, setSetting } from './db.js';
 import {
   HttpError, today, nowStamp, addDays, nightsBetween,
-  str, int, date, oneOf, foldText, limited, withClock, writtenAt, isLate, isStamp, phoneNo, finNo } from './util.js';
+  str, int, cents, date, oneOf, foldText, limited, withClock, writtenAt, isLate, isStamp, phoneNo, finNo } from './util.js';
 import {
   authEnabled, checkLogin, createSession, currentUser, destroySession, sessionCookie,
   clientKey, accountKey, assertNotLocked, recordFailure, clearFailures,
   listUsers, createUser, setPassword, deleteUser, setUserGroup, changeOwnPassword,
   listGroups, createGroup, updateGroup, deleteGroup, can,
+  knownDevice, deviceCookie, secondStepOn, checkCode, startSecondStep, turnOnSecondStep, turnOffSecondStep,
 } from './auth.js';
-import { resolveGuest, guestByFin, setFin, assertNotBlacklisted, registerGuestRoutes, autoRegular } from './guests.js';
+import { resolveGuest, guestByFin, setFin, assertNotBlacklisted, assertNotAlike, registerGuestRoutes, autoRegular } from './guests.js';
 import { registerStaffRoutes } from './staff.js';
 import { readinessAlerts, readinessText, checkinTime } from './readiness.js';
 import { registerFileRoutes, filesOfReservation, RawFile, MAX_FILE } from './files.js';
 import { registerPhoneRoutes, handlePhone } from './phone.js';
-import { registerBackupRoutes, Download } from './backup.js';
+import { registerBackupRoutes, Download, daysSinceDownload } from './backup.js';
 import { replay, remember } from './idempotency.js';
-import { registerPosRoutes, openBillOf } from './pos.js';
-import { registerShiftRoutes, orderPaid, currentShiftId, openShift, activeStays, roomOccupant, addHours, hourRate, assertOnDuty, ROOM } from './shifts.js';
+import { registerPosRoutes, openBillOf, openBills } from './pos.js';
+import { registerOrderRoutes, orderAlerts } from './orders.js';
+import { upkeep } from './upkeep.js';
+import { registerShiftRoutes, orderPaid, currentShiftId, openShift, stayDebts, assertPrice, activeStays, roomOccupant, addHours, hourRate, assertOnDuty, ROOM } from './shifts.js';
 
 // ---------------------------------------------------------------- router
 // Patterns like '/api/rooms/:id' are matched segment by segment. Each route names the permission it needs:
@@ -57,6 +60,12 @@ function happenedAt(req, path, body) {
   return at <= now ? at : null; // a computer whose clock is ahead
 }
 
+/** For a watching service outside: is the program up and the database answering? Says nothing about the hotel. */
+function health() {
+  db.prepare('SELECT 1 FROM settings LIMIT 1').get();
+  return { ok: true };
+}
+
 export async function handleApi(req, res, url) {
   const send = (status, data) => {
     // Guest data must never be kept by a proxy or CDN.
@@ -69,6 +78,7 @@ export async function handleApi(req, res, url) {
     if (url.pathname.startsWith('/api/auth/')) return await handleAuth(req, res, url, send);
     if (url.pathname.startsWith('/api/phone/device/')) return await handlePhone(req, res, url, send, readJson);
     const user = currentUser(req);
+    if (url.pathname === '/api/health') return send(200, health());
     if (!user && authEnabled()) throw new HttpError(401, 'Daxil olmaq lazımdır', 'unauthorized');
     let found = null;
     const pathParts = url.pathname.split('/');
@@ -86,6 +96,7 @@ export async function handleApi(req, res, url) {
     const key = req.method === 'POST' ? req.headers['idempotency-key'] : null;
     const done = key && replay(key, user, url.pathname);
     if (done) return send(200, done);
+    if (req.method === 'GET') upkeep();
     const at = happenedAt(req, url.pathname, body);
     const run = () => found.r.handler({ params: found.params, query, body, user });
     const result = at ? withClock(at, run) : await run();
@@ -115,24 +126,23 @@ async function handleAuth(req, res, url, send) {
   if (route === 'GET /api/auth/me') {
     const enabled = authEnabled();
     const user = enabled ? currentUser(req) : null;
-    return send(200, { auth_enabled: enabled, logged_in: !enabled || !!user, user, hotel_name: getSettings().hotel_name,
+    return send(200, { auth_enabled: enabled, logged_in: !enabled || !!user, user, second_step: !!user && secondStepOn(user.id), hotel_name: getSettings().hotel_name,
       ...(!enabled || user ? { settings: getSettings() } : {}) }); // with it the page opens a request sooner
   }
   if (route === 'POST /api/auth/login') {
-    const key = clientKey(req);
-    assertNotLocked(key);
-    const { username, password } = await readJson(req);
-    const acct = accountKey(username);
-    assertNotLocked(acct);
-    const user = checkLogin(username, password);
-    if (!user) {
-      recordFailure(key);
-      recordFailure(acct);
-      throw new HttpError(401, 'İstifadəçi adı və ya şifrə yanlışdır', 'bad_password');
+    const { username, password, code } = await readJson(req);
+    // A computer this person has signed in on before is counted by itself: a stranger's wrong tries can't lock it out.
+    const device = knownDevice(req, username);
+    const keys = device ? [device] : [clientKey(req), accountKey(username)];
+    keys.forEach(assertNotLocked);
+    const fail = (message, why) => { keys.forEach(recordFailure); throw new HttpError(401, message, why); };
+    const user = checkLogin(username, password) || fail('İstifadəçi adı və ya şifrə yanlışdır', 'bad_password');
+    if (!device && secondStepOn(user.id)) {
+      if (!code) throw new HttpError(401, 'Telefonunuzdakı proqramın göstərdiyi 6 rəqəmli kodu yazın', 'need_code');
+      if (!checkCode(user.id, code)) fail('Kod düz gəlmir', 'bad_code');
     }
-    clearFailures(key);
-    clearFailures(acct);
-    res.setHeader('Set-Cookie', sessionCookie(req, createSession(user.id)));
+    keys.forEach(clearFailures);
+    res.setHeader('Set-Cookie', [sessionCookie(req, createSession(user.id)), ...(device ? [] : [deviceCookie(req, user.id)])]);
     return send(200, { ok: true, user });
   }
   if (route === 'POST /api/auth/password') {
@@ -146,7 +156,20 @@ async function handleAuth(req, res, url, send) {
       throw e;
     }
     // Every session ended with the change; keep this one signed in.
-    res.setHeader('Set-Cookie', sessionCookie(req, createSession(user.id)));
+    res.setHeader('Set-Cookie', [sessionCookie(req, createSession(user.id)), deviceCookie(req, user.id)]);
+    return send(200, { ok: true });
+  }
+  if (route.startsWith('POST /api/auth/second-step/')) {
+    const user = currentUser(req);
+    if (!user) throw new HttpError(401, 'Daxil olmaq lazımdır', 'unauthorized');
+    const { password, code } = await readJson(req);
+    const key = clientKey(req);
+    if (route.endsWith('/start')) return send(200, startSecondStep(user, getSettings().hotel_name));
+    assertNotLocked(key);
+    try { if (route.endsWith('/on')) turnOnSecondStep(user, code); else if (route.endsWith('/off')) turnOffSecondStep(user, password); else throw new HttpError(404, 'Tapılmadı'); } catch (e) {
+      if (['bad_password', 'bad_code'].includes(e.code)) recordFailure(key);
+      throw e;
+    }
     return send(200, { ok: true });
   }
   if (route === 'POST /api/auth/logout') {
@@ -184,12 +207,12 @@ function readJson(req, max = 1e6) {
 }
 
 // ---------------------------------------------------------------- constants
-const METHODS = ['cash', 'card', 'transfer', 'other'];
+const METHODS = ['cash', 'card', 'transfer'];
 const TX_TYPES = ['charge', 'payment', 'refund', 'income', 'expense'];
 const GUEST_TX = ['charge', 'payment', 'refund'];
 const HOUSEKEEPING = ['clean', 'dirty', 'out_of_order'];
 export const SOURCES = ['Birbaşa', 'Telefon', 'WhatsApp', 'Booking.com', 'Airbnb', 'Agentlik', 'Digər'];
-const money = (v, name) => int(v, name, { min: 0 });
+const money = (v, name) => cents(v, name);
 // Name recorded on money entries ('' while the app runs without accounts).
 const who = (user) => user?.username || '';
 
@@ -214,6 +237,8 @@ route('PUT', '/api/settings', 'settings', ({ body }) => {
   if (body.hour_rate !== undefined) {
     setSetting('hour_rate', body.hour_rate === '' || body.hour_rate === null ? '' : int(body.hour_rate, 'Saatlıq qiymət', { min: 0, max: 10000000 }));
   }
+  if (body.desk_discount_max !== undefined) setSetting('desk_discount_max', int(body.desk_discount_max, 'Güzəşt həddi (%)', { min: 0, max: 100 }));
+  if (body.id_photo_months !== undefined) setSetting('id_photo_months', int(body.id_photo_months, 'Sənəd şəkillərinin saxlanma müddəti (ay)', { min: 0, max: 120, def: 0 }));
   if (body.receipt_width !== undefined) setSetting('receipt_width', String(body.receipt_width) === '58' ? '58' : '80');
   if (body.receipt_phone !== undefined) setSetting('receipt_phone', str(body.receipt_phone, 60));
   if (body.receipt_note !== undefined) setSetting('receipt_note', str(body.receipt_note, 200));
@@ -226,9 +251,15 @@ route('PUT', '/api/settings', 'settings', ({ body }) => {
 });
 
 // ---------------------------------------------------------------- staff accounts and groups (administrators only)
+/** Forgotten, the group would make the person an administrator: only the first account may come without one. */
+export function groupFor(id) {
+  if (id) return int(id, 'Qrup', { min: 1 });
+  if (authEnabled()) throw new HttpError(400, 'Qrupu seçin');
+  return null;
+}
 route('GET', '/api/users', 'admin', () => listUsers());
 route('POST', '/api/users', 'admin', ({ body }) =>
-  createUser(body.username, body.password, body.group_id ? int(body.group_id, 'Qrup', { min: 1 }) : null));
+  createUser(body.username, body.password, groupFor(body.group_id)));
 route('PUT', '/api/users/:id/password', 'admin', ({ params, body }) => setPassword(int(params.id, 'id'), body.password));
 route('PUT', '/api/users/:id/group', 'admin', ({ params, body, user }) =>
   setUserGroup(int(params.id, 'id'), int(body.group_id, 'Qrup', { min: 1 }), user?.id));
@@ -255,7 +286,7 @@ function roomInput(b) {
   return {
     number,
     floor: int(b.floor, 'Mərtəbə', { min: -5, max: 200 }),
-    type: str(b.type, 50) || 'Standard',
+    type: str(b.type, 50) || 'Standart',
     capacity: int(b.capacity, 'Tutum', { min: 1, max: 50, def: 2 }),
     rate: money(b.rate, 'Qiymət'),
     notes: str(b.notes, 500),
@@ -380,6 +411,15 @@ function conflicts(ci, co, excludeId = 0, roomId = null) {
 // A 12-hour guest keeps the room until their stay ends, and past that until they actually leave.
 const stayBlocks = (s, ci, co) => ci <= (s.due_at.slice(0, 10) > today() ? s.due_at.slice(0, 10) : today()) && co > today();
 
+/** Money taken in the same step as something else, on a guest's bill. */
+function takePayment(id, p, user, category, description) {
+  const amount = p?.amount ? money(p.amount, 'Ödəniş') : 0;
+  if (!amount) return;
+  requirePerm(user, 'folio');
+  assertOnDuty(user);
+  insertTx({ reservation_id: id, type: 'payment', category, description, amount, method: oneOf(p.method || 'cash', METHODS, 'Ödəmə üsulu'), by: who(user) });
+}
+
 function assertFree(room, ci, co, excludeId) {
   const stay = activeStays().find((s) => s.room_id === room.id);
   if (stay && stayBlocks(stay, ci, co)) {
@@ -473,14 +513,14 @@ function folioBalance(id) {
     .get(id).b;
 }
 
-// Every entry made while a shift is open belongs to that shift (its cash and its sheet).
+// Every entry made while a shift is open belongs to that shift (its cash and its sheet), unless drawer: false.
 function insertTx({ reservation_id = null, type, category = '', description = '', amount, method = '', date: d, by = '',
-  stay_id = null, staff_id = null, settles = 0, check_id = null }) {
+  stay_id = null, staff_id = null, settles = 0, check_id = null, drawer = true }) {
   return db.prepare(`INSERT INTO transactions(reservation_id, type, category, description, amount, method, date, created_by,
                        shift_id, stay_id, staff_id, created_at, settles, check_id)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(reservation_id, type, category, description, amount, method, d || today(), by,
-      currentShiftId(), stay_id, staff_id, writtenAt(), settles, check_id).lastInsertRowid;
+      drawer ? currentShiftId() : null, stay_id, staff_id, writtenAt(), settles, check_id).lastInsertRowid;
 }
 
 route('GET', '/api/reservations', 'reservations.view', ({ query }) => {
@@ -516,9 +556,11 @@ route('POST', '/api/reservations', 'reservations.edit', ({ body, user }) => tx((
   const d = resInput(body);
   const room = roomById(d.room_id);
   if (d.rate === null) d.rate = room.rate;
+  assertPrice(user, d.rate, room.rate, 'Gecəlik qiymət');
   assertFree(room, d.check_in, d.check_out, 0);
   const guest_id = resolveGuest({ guest_id: body.guest_id, name: d.guest_name, phone: d.phone, id_document: d.id_document, email: d.email, fin: finNo(body.fin) }, who(user));
   assertNotBlacklisted(guest_id, user, !!body.force_blacklist);
+  assertNotAlike(guest_id, user, !!body.not_same_person);
   const { lastInsertRowid: id } = db.prepare(`
     INSERT INTO reservations(room_id, guest_name, phone, email, id_document, adults, children, check_in, check_out, rate, notes, source, guest_id, created_by, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -538,6 +580,7 @@ route('PUT', '/api/reservations/:id', 'reservations.edit', ({ params, body, user
   const ex = rawReservation(id);
   const d = resInput({ ...ex, ...body }, ex);
   if (d.rate === null) d.rate = ex.rate;
+  if (d.rate < ex.rate) assertPrice(user, d.rate, Math.max(ex.rate, roomById(d.room_id).rate), 'Gecəlik qiymət');
 
   const stayChanged = d.room_id !== ex.room_id || d.check_in !== ex.check_in
     || d.check_out !== ex.check_out || d.rate !== ex.rate;
@@ -568,6 +611,8 @@ route('PUT', '/api/reservations/:id', 'reservations.edit', ({ params, body, user
   // A new check-out date replaces any hours added to the old one.
   if (d.check_out !== ex.check_out) db.prepare(`UPDATE reservations SET late_until = '' WHERE id = ?`).run(id);
   syncRoomCharge(id, who(user));
+  // "Uzat" with money: both or neither, so pressing again after a refusal doesn't lengthen the stay twice.
+  takePayment(id, body.payment, user, 'Ödəniş', 'Uzatma');
   return getReservation(id);
 }));
 
@@ -582,13 +627,15 @@ route('POST', '/api/reservations/:id/extend-hours', 'checkinout', ({ params, bod
   const until = addHours(base, hours);
   if (until.slice(0, 10) > r.check_out) assertFree(roomById(r.room_id), r.check_out, addDays(until.slice(0, 10), 1), id);
   const rate = hourRate(r.rate);
-  const amount = body.price === undefined || body.price === '' ? hours * rate : int(body.price, 'Qiymət', { min: 0 });
+  const amount = body.price === undefined || body.price === '' ? hours * rate : money(body.price, 'Qiymət');
+  assertPrice(user, amount, hours * rate, 'Uzatmanın qiyməti');
   db.prepare('UPDATE reservations SET late_until = ? WHERE id = ?').run(until, id);
   logChange(id, who(user), 'late_until', r.late_until, until);
   if (amount > 0) {
     insertTx({ reservation_id: id, type: 'charge', category: 'Gec çıxış', amount, date: today(), by: who(user),
       description: `Gec çıxış +${hours} saat (${until.slice(11)}-dək)` });
   }
+  takePayment(id, body.payment, user, 'Ödəniş', 'Uzatma');
   return getReservation(id);
 }));
 
@@ -600,6 +647,7 @@ route('POST', '/api/reservations/:id/checkin', 'checkinout', ({ params, body, us
   if (r.check_in > t) {
     throw new HttpError(400, `Giriş tarixi: ${r.check_in}. Erkən giriş üçün rezervasiyada giriş tarixini bu günə dəyişin.`);
   }
+  if (r.check_out <= t) throw new HttpError(400, `Bu bronun vaxtı keçib (çıxış ${r.check_out}). Qonaq indi gəlibsə, əvvəlcə "Düzəliş" ilə çıxış tarixini dəyişin.`, 'booking_past');
   const room = roomById(r.room_id);
   if (room.housekeeping === 'out_of_order') throw new HttpError(409, `Otaq ${room.number} xidmətdən kənardır.`);
   const occ = roomOccupant(r.room_id);
@@ -754,6 +802,24 @@ route('GET', '/api/alerts/rooms', 'any', ({ user }) => {
     rooms: readinessAlerts(occupiedNow()).map((a) => ({ ...a, text: readinessText(a) })) };
 });
 
+// What a phone in somebody's pocket should ring for (the Android app asks every minute; web/alerts.js has its own cards):
+// housekeeping: a room to clean and who is waiting for it; reception: a waiter's order; a waiter: their order was taken in.
+route('GET', '/api/alerts/mine', 'any', ({ user }) => {
+  const out = [];
+  if (can(user, 'housekeeping') && !can(user, 'checkinout')) {
+    for (const a of readinessAlerts(occupiedNow()).filter((x) => x.level !== 'ready')) {
+      out.push({ key: `ready|${a.reservation_id}|${a.level}`, title: a.level === 'waiting' ? `Otaq ${a.room_number}: qonaq gözləyir` : `Otaq ${a.room_number}: bu gün qonaq gəlir`, text: readinessText(a), url: '#/housekeeping' });
+    }
+    const since = addHours(nowStamp(), -12);
+    for (const r of db.prepare(`SELECT r.id, r.number, MAX(COALESCE((SELECT MAX(ended_at) FROM stays s WHERE s.room_id = r.id AND s.status = 'out'), ''),
+        COALESCE((SELECT MAX(checked_out_at) FROM reservations v WHERE v.room_id = r.id AND v.status = 'checked_out'), '')) AS at
+      FROM rooms r WHERE r.housekeeping = 'dirty'`).all()) {
+      if (r.at >= since) out.push({ key: `dirty|${r.id}|${r.at}`, title: `Otaq ${r.number} təmizlənməlidir`, text: `Qonaq ${r.at.slice(11, 16)}-da çıxıb`, url: '#/housekeeping' });
+    }
+  }
+  return [...out, ...orderAlerts(user)];
+});
+
 // The guest is at the desk but the room isn't clean: housekeeping sees "Qonaq gözləyir" until it is.
 route('POST', '/api/reservations/:id/waiting', 'checkinout', ({ params, body }) => {
   const r = getReservation(int(params.id, 'id'));
@@ -831,9 +897,15 @@ route('POST', '/api/transactions', 'any', ({ body, user }) => {
   if (amount <= 0) throw new HttpError(400, 'Məbləğ sıfırdan böyük olmalıdır');
   const d = body.date ? date(body.date, 'Tarix') : today();
   let reservation_id = null;
+  if (d !== today() && !can(user, 'finance')) throw new HttpError(403, 'Pulu yalnız bu günün tarixi ilə yazmaq olar. Başqa tarixi rəhbər yaza bilər.', 'date');
+  if (d > today() && type !== 'charge') throw new HttpError(400, 'Gələcək tarixə pul yazmaq olmaz');
   if (GUEST_TX.includes(type)) {
     reservation_id = int(body.reservation_id, 'Rezervasiya', { min: 1 });
     const r = rawReservation(reservation_id);
+    if (type === 'refund') {
+      const { paid } = getReservation(reservation_id);
+      if (amount > paid) throw new HttpError(400, `Qonaq cəmi ${(Math.max(0, paid) / 100).toFixed(2).replace('.', ',')} ödəyib, ondan çox qaytarmaq olmaz.`, 'refund_too_big');
+    }
     // A cancelled or no-show booking takes no new charges (its deposit can still be refunded);
     // a bill closed at check-out is reopened only by finance (e.g. a minibar found later).
     if (type === 'charge' && ['cancelled', 'no_show'].includes(r.status)) {
@@ -846,7 +918,11 @@ route('POST', '/api/transactions', 'any', ({ body, user }) => {
   const method = type === 'charge' ? '' : oneOf(body.method || 'cash', METHODS, 'Ödəmə üsulu');
   const category = str(body.category, 60) || (type === 'payment' ? 'Ödəniş' : type === 'refund' ? 'Geri qaytarma' : 'Digər');
   if (type !== 'charge') assertOnDuty(user); // money in or out goes into the open shift's drawer
-  const id = insertTx({ reservation_id, type, category, description: str(body.description, 200), amount, method, date: d, by: who(user) });
+  // The hotel's own income and expenses written here are the office's: reception's drawer is touched only when that is
+  // said (from_drawer), and never by an entry of another day.
+  const drawer = d === today() && (GUEST_TX.includes(type) || !!body.from_drawer);
+  if (body.from_drawer && drawer && !currentShiftId()) throw new HttpError(409, 'Açıq növbə yoxdur, kassadan pul yazmaq olmaz.', 'no_shift');
+  const id = insertTx({ drawer, reservation_id, type, category, description: str(body.description, 200), amount, method, date: d, by: who(user) });
   return db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
 });
 
@@ -960,6 +1036,8 @@ route('GET', '/api/reports/summary', 'finance', ({ query }) => {
       adr: sales ? Math.round(roomRevenue / sales) : 0,
     },
     outstanding,
+    stay_debts: stayDebts(),
+    cash_moves: db.prepare(`SELECT * FROM cash_moves WHERE voided = 0 AND substr(at, 1, 10) BETWEEN ? AND ? ORDER BY id DESC LIMIT 500`).all(from, to),
   };
 });
 
@@ -970,10 +1048,11 @@ function assertNoOpenBill(field, id) {
   if (open) throw new HttpError(409, `Bu otağın bağlanmamış restoran hesabı var (${(open.sum / 100).toFixed(2).replace('.', ',')}). Əvvəlcə "Restoran" səhifəsində onu bağlayın və ya otağa yazın.`, 'open_check');
 }
 registerPosRoutes({ route, requirePerm, insertTx, who, forbidden });
-registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden, assertNoOpenBill,
+registerOrderRoutes({ route, who, forbidden, occupiedNow });
+registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden, assertNoOpenBill, openBills, daysSinceDownload,
   bookedGuests: () => listReservations(`r.status = 'checked_in'`) });
-registerGuestRoutes({ route, forbidden, who });
+registerGuestRoutes({ route, forbidden, who, stayDebts });
 registerFileRoutes({ route, forbidden, who });
 registerPhoneRoutes({ route, forbidden });
-registerStaffRoutes({ route, forbidden });
+registerStaffRoutes({ route, forbidden, groupFor });
 registerBackupRoutes({ route, who });

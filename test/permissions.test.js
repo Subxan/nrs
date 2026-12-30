@@ -66,7 +66,7 @@ test('first account is an administrator and the default groups exist', async () 
   const me = (await admin.get('/auth/me')).data.user;
   assert.equal(me.is_admin, true);
   assert.equal(me.group_name, 'Administrator');
-  assert.deepEqual(Object.keys(groups).sort(), ['Administrator', 'Menecer', 'Mühasib', 'Resepşn', 'Təmizlik xidməti']);
+  assert.deepEqual(Object.keys(groups).sort(), ['Administrator', 'Menecer', 'Mühasib', 'Ofisiant', 'Resepşn', 'Təmizlik xidməti']);
 });
 
 test('receptionist: reservations, check-in and guest payments, but no finance or accounts', async () => {

@@ -1,7 +1,8 @@
 import { get } from '../api.js';
-import { esc, money, today, addDays, isDate, fmtDate, fmtShort, TX_LABEL, METHODS, empty, can, whoText } from '../ui.js';
+import { esc, money, today, addDays, isDate, fmtDate, fmtShort, TX_LABEL, METHODS, empty, can, whoText, timeOf, personName } from '../ui.js';
 import { icon } from '../icons.js';
 import { openCashEntry, voidTransaction } from '../actions.js';
+import { debtList, wireDebts } from '../stays.js';
 
 /** The period as one drop-down ("Bu ay"); a range typed into the dates shows as "Seçilmiş tarixlər". */
 export function periodSelect(P, active) {
@@ -108,6 +109,19 @@ export async function moneyPage(el, ctx) {
         </table></div>
       </section>` : ''}
 
+      ${s.stay_debts?.length ? `
+      <section class="card">
+        <header class="card-head"><h2>Borcla çıxanlar (12 saat)</h2><span class="count">${s.stay_debts.length}</span><span class="spacer"></span><strong class="neg">${money(s.stay_debts.reduce((a, x) => a + x.due, 0))}</strong></header>
+        ${debtList(s.stay_debts, can('checkinout'))}
+      </section>` : ''}
+
+      ${s.cash_moves?.length ? `
+      <section class="card">
+        <header class="card-head"><h2>Kassadan rəhbərə verilən</h2><span class="count">${s.cash_moves.length}</span><span class="spacer"></span><strong>${money(s.cash_moves.reduce((a, m) => a + (m.kind === 'out' ? m.amount : -m.amount), 0))}</strong></header>
+        <ul class="list">${s.cash_moves.map((m) => `<li><div class="grow"><div class="name">${esc(m.note)}</div><div class="meta">${fmtShort(m.at.slice(0, 10))} ${timeOf(m.at)} · yazdı: ${esc(personName(m.by) || '—')} · <a href="#/shift/${m.shift_id}">növbə #${m.shift_id}</a></div></div>
+          <strong class="num">${m.kind === 'out' ? '' : 'kassaya qoyulub '}${money(m.amount)}</strong></li>`).join('')}</ul>
+      </section>` : ''}
+
       <section class="card">
         <header class="card-head"><h2>Əməliyyatlar</h2><span class="count">${txs.length}</span><span class="spacer"></span>
           <select data-type class="small-select">
@@ -133,6 +147,7 @@ export async function moneyPage(el, ctx) {
       </section>
     </div>`;
 
+  if (s.stay_debts) wireDebts(el, s.stay_debts);
   const reload = (q) => { ctx.setQuery(q); moneyPage(el, ctx); };
   el.querySelector('[data-period]').addEventListener('change', (e) => {
     if (!P[e.target.value]) return;

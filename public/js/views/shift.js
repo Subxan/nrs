@@ -1,5 +1,5 @@
 // Növbə: the shift sheet that replaces the hotel's daily Excel sheet.
-import { get } from '../api.js';
+import { get, post } from '../api.js';
 import {
   esc, money, fmtShort, fmtStamp, timeOf, nowStamp, empty, can, whoText, SHIFT_METHODS, settings, confirmDialog, exportMenu, personName, toast } from '../ui.js';
 import { voidTransaction, openReservationExtend, openCheckout } from '../actions.js';
@@ -8,7 +8,7 @@ import { saveXlsx } from '../xlsx.js';
 import { shiftSheet } from '../exports.js';
 import {
   openStayForm, openStayDetails, openStayPayment, openStayExtend, checkoutStay, voidStay, editStay,
-  openShiftExpense, openWage, openShiftDialog, closeShiftDialog, takeoverDialog,
+  openShiftExpense, openWage, openCashMove, openCountFix, debtList, wireDebts, openShiftDialog, closeShiftDialog, takeoverDialog,
 } from '../stays.js';
 
 export async function shiftPage(el, ctx) {
@@ -235,6 +235,9 @@ function sheetView(el, data, rooms, { live }) {
   const now = nowStamp();
   const desk = live && can('checkinout');
   const cashier = live && can('shift');
+  // Blind count: no totals until the drawer has been counted.
+  const blind = s.income == null;
+  const later = '<span class="muted">bağlananda</span>';
   const cell = (v) => (v ? money(v).replace(/\s\S+$/, '') : '');
   const rows = [...stays, ...restaurant.map((t) => ({ restaurantOnly: true, ...t }))];
 
@@ -307,7 +310,9 @@ function sheetView(el, data, rooms, { live }) {
           ${desk ? '<button class="btn primary" data-new-stay data-icon="plus">Giriş</button>' : ''}
           ${cashier ? `<button class="btn" data-res data-icon="utensils">Restoran</button>
             <button class="btn" data-exp data-icon="receipt">Xərc</button>
-            <button class="btn" data-wage data-icon="coins">Əmək haqqı</button>` : ''}
+            <button class="btn" data-wage data-icon="coins">Əmək haqqı</button>
+            <button class="btn" data-move data-icon="cash" title="Rəhbərə verilən və ya kassaya qoyulan nağd">Kassadan pul</button>` : ''}
+          ${shift.closed_at && can('finance') ? '<button class="btn" data-recount data-icon="cash">Sayılanı düzəlt</button>' : ''}
           <span class="tb-sep" aria-hidden="true"></span>
           ${exportMenu()}
           ${cashier ? '<button class="btn danger-outline" data-close-shift data-icon="lock">Növbəni bağla</button>' : ''}
@@ -317,17 +322,21 @@ function sheetView(el, data, rooms, { live }) {
       <div class="print-only print-head"><h2>${esc(settings.hotel_name)}</h2><p>Növbə #${shift.id} · ${fmtStamp(shift.opened_at)}${shift.closed_at ? ` – ${fmtStamp(shift.closed_at)}` : ''}</p></div>
 
       <section class="stats">
+        ${blind ? `<div class="stat"><span>Girişlər</span><strong>${s.stays}</strong><em>otaq POS ${money(s.room_by.card)} · restoran POS ${money(s.restaurant_by.card)}</em></div>` : `
         <div class="stat"><span>Otaq</span><strong class="money">${money(s.room)}</strong><em>${s.stays} giriş · POS ${money(s.room_by.card)}</em></div>
         <div class="stat"><span>Restoran</span><strong class="money">${money(s.restaurant)}</strong><em>POS ${money(s.restaurant_by.card)}</em></div>
         <div class="stat good"><span>Yekun gəlir</span><strong class="money">${money(s.income)}</strong><em>bütün ödəmə üsulları</em></div>
-        <div class="stat warn"><span>Xərc + Ə/H</span><strong class="money">${money(s.expenses + s.wages)}</strong><em>xərc ${money(s.expenses)} · Ə/H ${money(s.wages)}</em></div>
+        <div class="stat warn"><span>Xərc + Ə/H</span><strong class="money">${money(s.expenses + s.wages)}</strong><em>xərc ${money(s.expenses)} · Ə/H ${money(s.wages)}</em></div>`}
         ${s.expected_cash == null
-          ? `<div class="stat"><span>Kassa</span><strong class="money">${money(s.opening_cash)}</strong><em>açılışda · kor sayım: qalan bağlananda</em></div>`
+          ? `<div class="stat"><span>Kassa</span><strong class="money">${money(s.opening_cash)}</strong><em>açılışda · kor sayım: cəmlər bağlananda görünəcək</em></div>`
           : `<div class="stat"><span>Kassada olmalı</span><strong class="money">${money(s.expected_cash)}</strong><em>nağd, açılış ${money(s.opening_cash)} daxil</em></div>`}
         ${s.counted_cash != null ? `<div class="stat ${s.difference < 0 ? 'bad' : ''}"><span>Sayılan nağd</span><strong class="money">${money(s.counted_cash)}</strong><em>${s.difference === 0 ? 'düz gəlir ✓' : s.difference < 0 ? `kəsir ${money(-s.difference)}` : `artıq ${money(s.difference)}`}</em></div>` : ''}
       </section>
+      ${s.later_change ? `<div class="alert warn">${icon('info')}<div><strong>Bağlanandan sonra dəyişib</strong><div>Bu növbənin yazılarında kassa sayılandan sonra ${money(s.later_change)} nağd dəyişiklik edilib. Kassa fərqi bağlanan andakı kimi saxlanılır.</div></div></div>` : ''}
+      ${data.count_changes?.length ? `<div class="alert warn">${icon('info')}<div><strong>Sayılan nağd düzəldilib</strong>${data.count_changes.map((c) => `<div>${fmtStamp(c.at)} · ${esc(personName(c.by))}: ${money(c.old_value)} → ${money(c.new_value)} · ${esc(c.reason)}</div>`).join('')}</div></div>` : ''}
 
       ${live ? handoverHtml(data, true) : ''}
+      ${live && data.debts?.length ? `<section class="card"><header class="card-head"><h2>${icon('alert')} Borcla çıxanlar</h2><span class="count">${data.debts.length}</span></header>${debtList(data.debts, desk)}</section>` : ''}
 
       <div class="sheet-grid">
         <section class="card sheet-card">
@@ -339,7 +348,7 @@ function sheetView(el, data, rooms, { live }) {
                 <th class="num">Otaq nağd</th><th class="num">Otaq POS</th><th class="num">Res nağd</th><th class="num">Res POS</th><th class="num">Cəmi</th><th class="num">Borc</th><th class="noprint"></th></tr>
             </thead>
             <tbody>${rows.map(stayRow).join('')}</tbody>
-            <tfoot><tr class="total"><td colspan="6">Cəmi</td>
+            <tfoot ${blind ? 'hidden' : ''}><tr class="total"><td colspan="6">Cəmi</td>
               <td class="num">${cell(totals.rc)}</td><td class="num">${cell(totals.rp)}</td><td class="num">${cell(totals.sc)}</td><td class="num">${cell(totals.sp)}</td>
               <td class="num">${cell(totals.rc + totals.rp + totals.sc + totals.sp)}</td><td class="num neg">${cell(totals.due)}</td><td class="noprint"></td></tr></tfoot>
           </table></div>` : empty(live ? 'Hələ giriş yoxdur. "Giriş" düyməsi ilə başlayın.' : 'Bu növbədə giriş olmayıb')}
@@ -347,16 +356,22 @@ function sheetView(el, data, rooms, { live }) {
 
         <aside class="sheet-side">
           <section class="card">
-            <header class="card-head"><h2>Xərclər</h2><span class="spacer"></span><strong>${money(s.expenses)}</strong></header>
+            <header class="card-head"><h2>Xərclər</h2><span class="spacer"></span><strong>${blind ? '' : money(s.expenses)}</strong></header>
             ${expenses.length ? txList(expenses, '') : empty('Xərc yoxdur')}
           </section>
           <section class="card">
-            <header class="card-head"><h2>Əmək haqqı</h2><span class="spacer"></span><strong>${money(s.wages)}</strong></header>
+            <header class="card-head"><h2>Əmək haqqı</h2><span class="spacer"></span><strong>${blind ? '' : money(s.wages)}</strong></header>
             ${wages.length ? txList(wages, 'Əmək haqqı') : empty('Əmək haqqı verilməyib')}
           </section>
+          ${data.cash_moves?.length ? `<section class="card">
+            <header class="card-head"><h2>Kassadan verilən</h2></header>
+            <ul class="list exp-list">${data.cash_moves.map((m) => `<li class="${m.voided ? 'voided' : ''}"><div class="grow"><div class="name">${esc(m.note)}</div>
+              <div class="meta">${m.kind === 'out' ? 'rəhbərə verilib' : 'kassaya qoyulub'} · ${timeOf(m.at)} · ${esc(personName(m.by))}</div></div><strong class="num">${m.kind === 'out' ? '−' : '+'}${money(m.amount)}</strong>
+              ${cashier && !m.voided ? `<button class="icon-btn noprint" title="Ləğv et" data-void-move="${m.id}">${icon('close')}</button>` : ''}</li>`).join('')}</ul>
+          </section>` : ''}
           <section class="card summary-card">
             <header class="card-head"><h2>Yekun</h2></header>
-            <dl class="bill">
+            <dl class="bill">${blind ? `<dt>Gəlir, xərc, xalis</dt><dd>${later}</dd></dl><dl class="bill">` : `
               <dt>Otaq</dt><dd>${money(s.room)}</dd>
               <dt>Restoran</dt><dd>${money(s.restaurant)}</dd>
               ${s.other_income ? `<dt>Digər gəlir</dt><dd>${money(s.other_income)}</dd>` : ''}
@@ -364,16 +379,18 @@ function sheetView(el, data, rooms, { live }) {
               <dt class="strong">Yekun</dt><dd class="strong">${money(s.income)}</dd>
               <dt>Xərclər (rasxod)</dt><dd>− ${money(s.expenses)}</dd>
               <dt>Əmək haqqı</dt><dd>− ${money(s.wages)}</dd>
-              <dt class="strong">Xalis</dt><dd class="strong">${money(s.net)}</dd>
+              <dt class="strong">Xalis</dt><dd class="strong">${money(s.net)}</dd>`}
             </dl>
             <dl class="bill">
               <dt>Açılışda kassa</dt><dd>${money(s.opening_cash)}</dd>
               ${s.expected_cash == null ? '<dt class="muted">Kassada olmalı</dt><dd class="muted">bağlananda</dd>' : `
               <dt>Nağd mədaxil</dt><dd>+ ${money(s.in_by.cash)}</dd>
               <dt>Nağd məxaric</dt><dd>− ${money(s.out_by.cash)}</dd>
+              ${s.taken_out ? `<dt>Rəhbərə verilib</dt><dd>− ${money(s.taken_out)}</dd>` : ''}${s.put_in ? `<dt>Kassaya qoyulub</dt><dd>+ ${money(s.put_in)}</dd>` : ''}
               <dt class="strong">Kassada olmalı</dt><dd class="strong">${money(s.expected_cash)}</dd>`}
               <dt>POS terminal</dt><dd>${money(s.in_by.card - s.out_by.card)}</dd>
               <dt>Köçürmə (karta)</dt><dd>${money(s.in_by.transfer - s.out_by.transfer)}</dd>
+              ${s.in_by.other || s.out_by.other ? `<dt>Digər üsul (köhnə yazılar)</dt><dd>${money(s.in_by.other - s.out_by.other)}</dd>` : ''}
             </dl>
             ${shift.notes ? `<p class="notes">${esc(shift.notes)}</p>` : ''}
           </section>
@@ -402,6 +419,13 @@ function sheetView(el, data, rooms, { live }) {
   el.querySelector('[data-res]')?.addEventListener('click', () => { location.hash = '#/pos'; });
   el.querySelector('[data-exp]')?.addEventListener('click', () => openShiftExpense());
   el.querySelector('[data-wage]')?.addEventListener('click', () => openWage());
+  el.querySelector('[data-move]')?.addEventListener('click', () => openCashMove());
+  el.querySelector('[data-recount]')?.addEventListener('click', () => openCountFix(shift));
+  el.querySelectorAll('[data-void-move]').forEach((b) => b.addEventListener('click', async () => {
+    if (!(await confirmDialog('Bu yazı ləğv edilsin?', { title: 'Yazını ləğv et', ok: 'Ləğv et', danger: true, icon: 'ban' }))) return;
+    try { await post(`/shift/cash-move/${b.dataset.voidMove}/void`); toast('Ləğv edildi'); window.dispatchEvent(new Event('data-changed')); } catch (e) { toast(e.message, 'error'); }
+  }));
+  if (live && data.debts) wireDebts(el, data.debts);
   el.querySelector('[data-close-shift]')?.addEventListener('click', () => closeShiftDialog(s));
   el.querySelector('[data-print]').addEventListener('click', () => window.print());
   el.querySelector('[data-excel]').addEventListener('click', () => downloadExcel(data));

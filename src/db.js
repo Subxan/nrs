@@ -108,7 +108,8 @@ if (!txCols.includes('created_by')) {
 }
 
 // hour_rate: price of one extra hour, in qəpik (10 ₼). checkout_time: when a nightly booking's last day ends.
-const DEFAULT_SETTINGS = { hotel_name: 'NRS Hotel', currency: 'AZN', hour_rate: '1000', checkout_time: '12:00' };
+const DEFAULT_SETTINGS = { hotel_name: 'NRS Hotel', currency: 'AZN', hour_rate: '1000', checkout_time: '12:00',
+  desk_discount_max: '50' }; // how many percent below the price reception may go without a manager (rooms and restaurant)
 
 // The name the program came with before the hotel's own.
 db.exec("DELETE FROM settings WHERE key = 'hotel_name' AND value = 'Otelim'");
@@ -116,13 +117,22 @@ db.exec("DELETE FROM settings WHERE key = 'hotel_name' AND value = 'Otelim'");
 export function getSettings() {
   const rows = db.prepare('SELECT key, value FROM settings').all();
   const s = { ...DEFAULT_SETTINGS };
-  for (const r of rows) s[r.key] = r.value;
+  for (const r of rows) if (!r.key.startsWith('last_id_')) s[r.key] = r.value;
   return s;
 }
 
 export function setSetting(key, value) {
   db.prepare('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .run(key, String(value));
+}
+
+/** An id nobody had before: SQLite gives a deleted row's number out again, and old papers would point at somebody new. */
+export function freshId(table) {
+  const key = `last_id_${table}`;
+  const last = Number(db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value || 0);
+  const id = Math.max(last, db.prepare(`SELECT COALESCE(MAX(id), 0) AS n FROM ${table}`).get().n) + 1;
+  setSetting(key, id);
+  return id;
 }
 
 export function tx(fn) {
@@ -214,6 +224,9 @@ if (!db.prepare("SELECT 1 FROM settings WHERE key = 'lang_az'").get()) {
       WHERE is_room_charge = 1 AND description GLOB '*.[0-9][0-9]';
     INSERT INTO settings(key, value) VALUES ('lang_az', '1');`));
 }
+
+// Rooms added without a type were called "Standard".
+db.exec("UPDATE rooms SET type = 'Standart' WHERE type = 'Standard'");
 
 function range(a, b) {
   return Array.from({ length: b - a + 1 }, (_, i) => a + i);

@@ -67,7 +67,7 @@ export async function posPage(el, ctx) {
   const tab = can('finance') && ['menu', 'report'].includes(ctx.query.tab) ? ctx.query.tab : can('shift') ? 'sale' : 'report';
   if (tab === 'menu') return menuTab(el, ctx);
   if (tab === 'report') return reportTab(el, ctx);
-  const [m, checks, shift] = await Promise.all([get('/pos/menu'), get('/pos/checks'), get('/shift/current')]);
+  const [m, checks, shift, orders] = await Promise.all([get('/pos/menu'), get('/pos/checks'), get('/shift/current'), get('/orders/new').catch(() => [])]);
   if (!ctx.isCurrent()) return;
   menu = m;
   waiters = checks.waiters || [];
@@ -87,12 +87,16 @@ export async function posPage(el, ctx) {
     if (unsaved(cur) && !(g && cur.stay_id === g.id)) toast(`Əvvəlcə bu hesabı bitirin: ${place(cur)}`, 'error');
     else if (g && cur?.stay_id === g.id) { /* on the screen already */ } else {
       cur = null; keep();
-      places(el, { checks, guests, shift });
+      places(el, { checks, guests, shift, orders });
       if (g) billFor(g, checks); else if (name) begin({ place: name.slice(0, 40) }); else toast('Bu qonaq artıq oteldə deyil', 'error');
       return;
     }
   }
-  if (cur) saleScreen(el, { guests, shift }); else places(el, { checks, guests, shift });
+  if (cur) {
+    // On the screen: that is having seen it.
+    if (orders.some((o) => o.check_uid === cur.uid)) post('/orders/seen', { check_uid: cur.uid }).then(() => window.dispatchEvent(new Event('orders-seen'))).catch(() => {});
+    saleScreen(el, { guests, shift });
+  } else places(el, { checks, guests, shift, orders });
 }
 const tabs = (on) => (can('finance') ? `<div class="seg" role="tablist">${[['', 'Satış', 'sale', can('shift')], ['?tab=menu', 'Menyu', 'menu', true], ['?tab=report', 'Hesabat', 'report', true]]
   .filter((t) => t[3]).map(([q, label, k]) => `<a href="#/pos${q}" class="${k === on ? 'on' : ''}" role="tab">${label}</a>`).join('')}</div>` : '');
@@ -148,14 +152,23 @@ function billFor(g, checks) {
 }
 
 // ------------------------------------------------------------------ the places
-function places(el, { checks, guests, shift }) {
+/** What a waiter has just sent from the phone (views/order.js): stays on top until somebody has seen it. */
+const newOrders = (orders) => (orders.length ? `<section class="card new-orders">
+  <header class="card-head"><h2>${icon('bell')} Yeni sifarişlər</h2><span class="count">${orders.length}</span></header>
+  <ul class="list">${orders.map((o) => `<li><span class="room-chip st-arriving">${esc(o.place)}</span>
+    <div class="grow"><div class="name">${o.lines.filter((l) => l.state !== 'void').map((l) => `${QTY(l.qty)} × ${esc(l.name)}${l.note ? ` <em>(${esc(l.note)})</em>` : ''}`).join(', ')}</div>
+      <div class="meta">${timeOf(o.at)} · ${esc(o.waiter)}${o.note ? ` · ${esc(o.note)}` : ''}</div></div>
+    <button type="button" class="btn small primary" data-seen="${esc(o.uid)}">Qəbul et</button><button type="button" class="btn small" data-see="${esc(o.check_uid)}">Hesabı aç</button></li>`).join('')}</ul></section>` : '');
+
+function places(el, { checks, guests, shift, orders = [] }) {
   const ready = shift.open && shift.mine !== false;
   const paidText = (c) => (c.unpaid ? 'ödənməz' : [...Object.entries(SHIFT_METHODS).map(([m, l]) => c.paid[m] && `${l} ${money(c.paid[m])}`), c.paid.room && `otağa ${money(c.paid.room)}`].filter(Boolean).join(' · '));
   el.innerHTML = `
-    <div class="page">
+    <div class="page" data-pos-places>
       <header class="page-head"><div><h1>Restoran</h1></div><div class="btn-row"><button type="button" class="btn small" data-printer>${icon('printer')} Printerlər</button>${tabs('sale')}</div></header>
       ${ready ? '' : `<div class="alert warn">${icon('alert')}<div><strong>Növbə sizdə açıq deyil</strong><div>Sifariş yazmaq olar, pul almaq üçün əvvəlcə <a href="#/shift">növbəni açın</a>.</div></div></div>`}
       ${menu.items.length ? '' : `<div class="alert warn">${icon('info')}<div><strong>Menyu boşdur</strong><div>${can('finance') ? 'Məhsulları <a href="#/pos?tab=menu">Menyu</a> bölməsində yazın.' : 'Məhsulları menecer "Menyu" bölməsində yazmalıdır.'}</div></div></div>`}
+      ${newOrders(orders)}
       <section class="card">
         <header class="card-head"><h2>${icon('plus')} Yeni hesab</h2></header>
         <div class="pos-places">
@@ -170,15 +183,27 @@ function places(el, { checks, guests, shift }) {
           <strong>${esc(place(c))}</strong><span>${esc(c.guest_name || '')}${c.guest_name ? ' · ' : ''}${timeOf(c.opened_at)}${c.waiter ? ` · ${esc(c.waiter)}` : ''}${c.pending ? ' · gözləyir' : ''}</span><b>${money(sum(c).total)}</b></button>`).join('')}</div>` : empty('Açıq hesab yoxdur')}
       </section>
       <section class="card">
-        <header class="card-head"><h2>${icon('check')} Bu növbədə bağlananlar</h2><span class="count">${checks.closed.length}</span></header>
+        <header class="card-head"><h2>${icon('check')} Bu növbədə bağlananlar</h2><span class="count">${checks.closed_count ?? checks.closed.length}</span></header>
         ${checks.closed.length ? `<div class="table-wrap"><table class="table compact" data-page><thead><tr><th>№</th><th>Vaxt</th><th>Yer</th><th>Nə</th><th>Ödəniş</th><th class="num">Məbləğ</th><th></th></tr></thead>
           <tbody>${checks.closed.map((c) => `<tr><td>${c.id ?? '—'}</td><td>${timeOf(c.closed_at)}</td><td class="nowrap">${esc(place(c))}</td>
             <td>${live(c).map((l) => `${l.qty === 100 ? '' : `${QTY(l.qty)} × `}${esc(l.name)}`).join(', ')}</td><td>${paidText(c)}</td><td class="num strong">${money(sum(c).total)}</td>
             <td class="actions"><button class="btn small ghost" data-print="${esc(c.uid)}">${icon('printer')} Hesab</button>
-              ${ready && !c.pending ? `<button class="btn small ghost" data-reopen="${esc(c.uid)}">Geri aç</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : empty('Hələ satış yoxdur')}
+              ${ready && !c.pending ? `<button class="btn small ghost" data-reopen="${esc(c.uid)}">Geri aç</button>` : ''}</td></tr>`).join('')}</tbody></table></div>${checks.closed_count > checks.closed.length ? '<div class="btn-row"><button type="button" class="btn small" data-older>Əvvəlkiləri də göstər</button></div>' : ''}` : empty('Hələ satış yoxdur')}
       </section>
     </div>`;
   const go = () => { keep(); redraw(); };
+  el.querySelectorAll('[data-seen]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    try { await post('/orders/seen', { uid: b.dataset.seen }); redraw(); } catch (e) { b.disabled = false; toast(e.message, 'error'); }
+  }));
+  el.querySelectorAll('[data-see]').forEach((b) => b.addEventListener('click', () => { const c = checks.open.find((x) => x.uid === b.dataset.see); if (c) { open(c); go(); } else redraw(); }));
+  el.querySelector('[data-older]')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    try {
+      const more = await get(`/pos/closed?before=${Math.min(...checks.closed.filter((c) => c.id).map((c) => c.id))}`);
+      places(el, { checks: { ...checks, closed: [...checks.closed, ...more], closed_count: more.length < 100 ? 0 : checks.closed_count }, guests, shift, orders });
+    } catch (x) { toast(x.message, 'error'); }
+  });
   el.querySelector('[data-printer]').addEventListener('click', printerForm);
   el.querySelector('[data-walk]').addEventListener('click', () => begin({}));
   el.querySelectorAll('[data-guest]').forEach((b) => b.addEventListener('click', () => {
@@ -204,7 +229,7 @@ function places(el, { checks, guests, shift }) {
 // ------------------------------------------------------------------ one bill
 /** Sends the bill as it is on the screen. more: { close } or { cancel }. Returns the saved bill. */
 async function save(more = {}) {
-  const lines = cur.lines.map(({ uid, item_id, name, category, price, qty, note, state, reason, sent }) => ({ uid, item_id, name, category, price, qty, note, state, reason, sent }));
+  const lines = cur.lines.map(({ uid, item_id, name, category, price, qty, note, state, reason, sent, sent_qty }) => ({ uid, item_id, name, category, price, qty, note, state, reason, sent, sent_qty: sent_qty || 0 }));
   const body = { uid: cur.uid, rev: cur.rev, place: cur.place, stay_id: cur.stay_id, reservation_id: cur.reservation_id, persons: cur.persons, note: cur.note,
     discount_pct: cur.discount_pct, discount_sum: cur.discount_sum, waiter_id: cur.waiter_id || null, waiter: cur.waiter || '', lines, label: place(cur), ...more };
   try {
@@ -322,6 +347,7 @@ function saleScreen(el, { guests }) {
     el.querySelectorAll('[data-pct]').forEach((b) => b.classList.toggle('on', Number(b.dataset.pct) === cur.discount_pct));
     $('[data-do=room]').hidden = !inRoom();
     $('[data-do=save]').disabled = !cur.dirty;
+    $('[data-do=kitchen]').classList.toggle('ready', cur.rev > 0 && toTell().some((x) => x.where)); // something the kitchen doesn't know yet
     $('[data-do=close]').classList.toggle('ready', live(cur).length > 0 && left <= 0);
     $('[data-cats]').innerHTML = menu.categories.map((c) => `<button type="button" class="${c.id === ui.cat && !ui.q ? 'on' : ''}" data-cat="${c.id}">${esc(c.name)}</button>`).join('');
     const fold = (s) => s.toLocaleLowerCase('az');
@@ -329,6 +355,14 @@ function saleScreen(el, { guests }) {
     $('[data-items]').innerHTML = list.length ? list.map((i) => `<button type="button" data-item="${i.id}"><span>${esc(i.name)}</span><b>${asks(i) ? 'qiymət yazılır' : cellMoney(i.price)}</b></button>`).join('')
       : `<p class="muted pos-hint">${ui.q ? 'Belə məhsul yoxdur' : ui.cat ? 'Bu kateqoriyada məhsul yoxdur' : 'Kateqoriya seçin'}</p>`;
     keep();
+  }
+
+  /** Reception's discount has a limit (Ayarlar); the server checks it too. */
+  function discount(pct, s) {
+    const max = can('finance') ? 100 : Number(settings.desk_discount_max ?? 50);
+    const t = billTotal({ ...cur, discount_pct: pct, discount_sum: s });
+    if (t.discount > Math.ceil((t.gross * max) / 100)) { toast(`Resepşn ən çox ${max}% endirim edə bilər. Artığını rəhbər yazmalıdır`, 'error'); draw(); return; }
+    cur.discount_pct = pct; cur.discount_sum = s; edited();
   }
 
   function qtyTyped(v) {
@@ -348,7 +382,7 @@ function saleScreen(el, { guests }) {
     const c = menu.categories.find((x) => x.id === i.category_id);
     const same = cur.lines.find((l) => !l.at && l.item_id === i.id && l.state === 'ok' && !l.note && !l.sent && l.price === price);
     if (same) { same.qty += q; ui.line = same.uid; } else {
-      const l = { uid: newUid(), item_id: i.id, name: i.name, category: c?.name || '', price, qty: q, note: '', state: 'ok', reason: '', sent: 0 };
+      const l = { uid: newUid(), item_id: i.id, name: i.name, category: c?.name || '', price, qty: q, note: '', state: 'ok', reason: '', sent: 0, sent_qty: 0 };
       cur.lines.push(l); ui.line = l.uid;
     }
     edited();
@@ -362,6 +396,31 @@ function saleScreen(el, { guests }) {
     done(`Hesab bağlandı: ${money(sum(c).total)}${left > 0 && !extra ? ` · qaytarın ${money(left)}` : ''}`);
   }
 
+  /** What the kitchen and the bar don't know yet: more of a line, or less (then the slip says LƏĞV). */
+  function toTell() {
+    return cur.lines.map((l) => {
+      const id = menu.items.find((i) => i.id === l.item_id)?.category_id;
+      const where = (menu.categories.find((c) => (id ? c.id === id : c.name === l.category)) || {}).station ?? 'kitchen';
+      return { l, where, more: (l.state === 'void' ? 0 : l.qty) - (l.sent_qty || 0) };
+    }).filter((x) => x.more);
+  }
+  /** Prints it, each place on its own printer. given: the lines that came out; a printer that failed keeps its own for later. */
+  async function tell(told) {
+    const jobs = new Map(); // printer → what it gets
+    for (const { l, where, more } of told) {
+      if (!where) continue;
+      const p = stationPrinter(where);
+      if (!jobs.has(p)) jobs.set(p, { names: new Set(), lines: [] });
+      const j = jobs.get(p); j.names.add(STATIONS[where].toLocaleUpperCase('az')); j.lines.push({ ...structuredClone(l), qty: Math.abs(more), cancel: more < 0 });
+    }
+    const out = { given: new Set(), names: [], bad: [], direct: !jobs.has('') };
+    for (const [printer, j] of jobs) {
+      const name = [...j.names].join(' + ');
+      try { await printOrder(cur, name, j.lines, nowStamp(), duty(), printer); j.lines.forEach((l) => out.given.add(l.uid)); out.names.push(name); } catch (e) { out.bad.push(`${name}: ${e.message}`); }
+    }
+    return out;
+  }
+
   const actions = {
     qty() { const l = need(); if (!l) return; const v = typed(); if (!v) { toast('Əvvəlcə miqdarı rəqəmlərlə yığın', 'error'); return; } const q = qtyTyped(v); if (q) setQty(l, q); else draw(); },
     price() {
@@ -372,7 +431,7 @@ function saleScreen(el, { guests }) {
       if (!(p >= 0)) { toast('Əvvəlcə qiyməti rəqəmlərlə yığın', 'error'); draw(); return; }
       l.price = p; edited();
     },
-    discount() { const p = toCents(typed()); if (!(p >= 0)) { toast('Əvvəlcə endirim məbləğini yığın', 'error'); return; } cur.discount_pct = 0; cur.discount_sum = p; edited(); },
+    discount() { const p = toCents(typed()); if (!(p >= 0)) { toast('Əvvəlcə endirim məbləğini yığın', 'error'); return; } discount(0, p); },
     async note() {
       const l = line();
       openModal({ title: l ? `Qeyd · ${l.name}` : 'Hesaba qeyd', icon: 'info', body: `<form class="form"><label class="field"><span>Qeyd</span><input name="note" maxlength="120" autofocus value="${esc(l ? l.note : cur.note)}" placeholder="məs. acısız, soğansız"></label>
@@ -425,32 +484,16 @@ function saleScreen(el, { guests }) {
       } });
     },
     async kitchen() {
-      const where = (l) => {
-        const id = menu.items.find((i) => i.id === l.item_id)?.category_id;
-        return (menu.categories.find((c) => (id ? c.id === id : c.name === l.category)) || {}).station ?? 'kitchen';
-      };
-      const fresh = cur.lines.filter((l) => l.state !== 'void' && !l.sent);
-      const jobs = new Map(); // printer → what it gets
-      for (const l of fresh) {
-        const s = where(l);
-        if (!s) continue;
-        const p = stationPrinter(s);
-        if (!jobs.has(p)) jobs.set(p, { names: new Set(), lines: [] });
-        const j = jobs.get(p); j.names.add(STATIONS[s].toLocaleUpperCase('az')); j.lines.push(structuredClone(l));
-      }
-      if (!jobs.size) { toast(fresh.length ? 'Bu məhsullar mətbəxə və bara göndərilmir' : 'Mətbəxə yeni sifariş yoxdur', 'error'); return; }
       const put = async () => { const { pay } = cur; const c = await save(); open(c); cur.pay = pay; draw(); };
-      if (cur.dirty || !cur.rev) await put(); // the slip carries the bill's number
-      const given = new Set(); const names = []; const bad = [];
-      for (const [printer, j] of jobs) {
-        const name = [...j.names].join(' + ');
-        try { await printOrder(cur, name, j.lines, nowStamp(), duty(), printer); j.lines.forEach((l) => given.add(l.uid)); names.push(name); } catch (e) { bad.push(`${name}: ${e.message}`); }
-      }
+      if (cur.dirty || !cur.rev) await put(); // the slip carries the bill's number, and what was removed comes back marked
+      const told = toTell();
+      if (!told.some((x) => x.where)) { toast(told.length ? 'Bu məhsullar mətbəxə və bara göndərilmir' : 'Mətbəxə yeni sifariş yoxdur', 'error'); return; }
+      const { given, names, bad, direct } = await tell(told);
       if (bad.length) toast(`${bad.join('. ')}. Bu sifariş verilmədi, düzəldib yenidən basın.`, 'error');
       if (!given.size) return;
-      cur.lines.forEach((l) => { if (given.has(l.uid)) l.sent = 1; });
+      cur.lines.forEach((l) => { if (given.has(l.uid)) { l.sent = 1; l.sent_qty = l.state === 'void' ? 0 : l.qty; } });
       await put();
-      if (!jobs.has('')) toast(`Sifariş göndərildi: ${names.join(', ')}`);
+      if (direct) toast(`Sifariş göndərildi: ${names.join(', ')}`);
     },
     async print() {
       if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; }
@@ -460,7 +503,7 @@ function saleScreen(el, { guests }) {
     },
     async waiter() {
       const w = await askWaiter(true);
-      if (w && cur && (w.waiter_id || null) !== (cur.waiter_id || null)) { Object.assign(cur, w, { dirty: true }); draw(); }
+      if (w && cur && ((w.waiter_id || null) !== (cur.waiter_id || null) || w.waiter !== cur.waiter)) { Object.assign(cur, w, { dirty: true }); draw(); }
     },
     async unpaid() {
       if (!live(cur).length) { toast('Hesab boşdur', 'error'); return; }
@@ -475,7 +518,12 @@ function saleScreen(el, { guests }) {
         cur = null; keep(); redraw(); return;
       }
       const r = await askReason('Hesabı ləğv et', `${place(cur)} · ${money(sum(cur).total)}`, ['Səhv yazılıb', 'Qonaq imtina etdi', 'Sınaq']);
-      if (r) { await save({ cancel: r }); done('Hesab ləğv edildi'); }
+      if (!r) return;
+      await save({ cancel: r });
+      // The kitchen may be cooking it already.
+      const stop = cur.lines.filter((l) => l.sent_qty).map((l) => ({ ...l, state: 'void' }));
+      if (stop.length) { cur.lines = stop; const { bad } = await tell(toTell()); if (bad.length) toast(`${bad.join('. ')}. Mətbəxə özünüz deyin: sifariş ləğv olunub.`, 'error'); }
+      done('Hesab ləğv edildi');
     },
     async save() {
       // Everything was taken off a saved bill: it goes too, an empty one would hold up the guest's check-out.
@@ -530,7 +578,7 @@ function saleScreen(el, { guests }) {
     if (d.cat) { ui.cat = Number(d.cat); ui.q = ''; $('[data-q]').value = ''; draw(); return; }
     if (d.item) { add(menu.items.find((i) => i.id === Number(d.item))); return; }
     if (d.qty) { const l = need(); if (l) setQty(l, Number(d.qty)); return; }
-    if (d.pct) { cur.discount_pct = cur.discount_pct === Number(d.pct) ? 0 : Number(d.pct); cur.discount_sum = 0; edited(); return; }
+    if (d.pct) { discount(cur.discount_pct === Number(d.pct) ? 0 : Number(d.pct), 0); return; }
     if (d.unpay) { cur.pay[d.unpay] = 0; draw(); return; }
     if (d.pay) {
       const left = sum(cur).total - paidOf(cur);
@@ -630,7 +678,7 @@ async function menuTab(el, ctx) {
 async function reportTab(el, ctx) {
   const from = isDate(ctx.query.from) ? ctx.query.from : today();
   const to = isDate(ctx.query.to) ? ctx.query.to : today();
-  const r = await get(`/pos/report?from=${from}&to=${to}`);
+  const [r, closed] = await Promise.all([get(`/pos/report?from=${from}&to=${to}`), get(`/pos/closed?from=${from}&to=${to}`)]);
   if (!ctx.isCurrent()) return;
   const at = (x) => `${fmtShort(x.at.slice(0, 10))} ${timeOf(x.at)}`;
   const what = (l) => (l.state === 'void' ? '<span class="neg">silinib</span>' : l.state === 'treat' ? 'ikram' : `qiymət dəyişib: ${money(l.menu_price)} → ${money(l.price)}`);
@@ -655,10 +703,24 @@ async function reportTab(el, ctx) {
       <section class="card"><header class="card-head"><h2>Məhsullar</h2><span class="count">${r.items.length}</span></header>
         ${r.items.length ? `<div class="table-wrap"><table class="table" data-page><thead><tr><th>Məhsul</th><th>Kateqoriya</th><th class="num">Miqdar</th><th class="num">Məbləğ</th></tr></thead>
           <tbody>${r.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="muted">${esc(i.category)}</td><td class="num">${QTY(i.qty)}</td><td class="num strong">${money(i.sum)}</td></tr>`).join('')}</tbody></table></div>` : empty('Bu dövrdə satış yoxdur')}</section>
+      <section class="card"><header class="card-head"><h2>Hesablar</h2><span class="count">${r.checks}</span></header>
+        ${closed.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>№</th><th>Vaxt</th><th>Yer</th><th>Nə</th><th>Ofisiant</th><th>Bağlayan</th><th class="num">Məbləğ</th><th></th></tr></thead><tbody data-bills></tbody></table></div>
+          <div class="btn-row"><button type="button" class="btn small" data-older hidden>Daha 100 hesab</button></div>` : empty('Bu dövrdə hesab yoxdur')}</section>
       <section class="card"><header class="card-head"><h2>Endirim, ikram, silinmə, dəyişiklik</h2><span class="count">${odd.length}</span></header>
         ${odd.length ? `<div class="table-wrap"><table class="table" data-page><thead><tr><th>Vaxt</th><th>Hesab</th><th>Nə</th><th>Səbəb</th><th>Kim</th><th class="num">Məbləğ</th></tr></thead>
           <tbody>${odd.map((x) => `<tr><td class="nowrap">${at(x)}</td><td>№ ${x.check_no}</td><td>${x.html}</td><td>${esc(x.reason || '')}</td><td>${esc(personName(x.by))}</td><td class="num">${money(x.sum)}</td></tr>`).join('')}</tbody></table></div>` : empty('Yoxdur')}</section>
     </div>`;
+  const bills = el.querySelector('[data-bills]');
+  const addBills = (list) => {
+    bills.insertAdjacentHTML('beforeend', list.map((c) => `<tr><td>${c.id}</td><td class="nowrap">${at({ at: c.closed_at })}</td><td class="nowrap">${esc(place(c))}</td><td>${live(c).map((l) => `${l.qty === 100 ? '' : `${QTY(l.qty)} × `}${esc(l.name)}`).join(', ')}</td>
+      <td>${esc(c.waiter || '')}</td><td>${esc(personName(c.closed_by))}</td><td class="num strong">${c.unpaid ? '<span class="muted">ödənməz</span> ' : ''}${money(sum(c).total)}</td><td class="actions"><button class="btn small ghost" data-bill="${c.id}">${icon('printer')} Hesab</button></td></tr>`).join(''));
+    list.forEach((c) => bills.querySelector(`[data-bill="${c.id}"]`).addEventListener('click', () => printBill({ ...c, ...sum(c), closed_by: '' }, nowStamp(), c.closed_by)));
+    const more = el.querySelector('[data-older]');
+    more.hidden = list.length < 100;
+    if (list.length) more.dataset.before = list.at(-1).id;
+  };
+  if (closed.length) addBills(closed);
+  el.querySelector('[data-older]')?.addEventListener('click', async (e) => { try { addBills(await get(`/pos/closed?from=${from}&to=${to}&before=${e.target.dataset.before}`)); } catch (x) { toast(x.message, 'error'); } });
   const range = () => {
     const f = el.querySelector('[data-from]').value; const t = el.querySelector('[data-to]').value;
     if (!f || !t) return;

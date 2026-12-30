@@ -7,10 +7,10 @@
 //    Entries stay until the server has them, even over a sign-out; only the person who wrote them sends them.
 import { net, checkNet } from './net.js';
 import { api, sendOnce, noAnswer } from './api.js';
-import { can, session, nowStamp, today } from './ui.js';
+import { can, session, settings, nowStamp, today } from './ui.js';
 import { billTotal, billText } from './posMath.js';
 
-const KEEP = ['/auth/me', '/settings', '/staff/names', '/staff', '/rooms', '/map', '/shift/current', '/stays/active', '/availability/blocks', '/pos/menu', '/pos/checks'];
+const KEEP = ['/auth/me', '/settings', '/staff/names', '/staff', '/rooms', '/map', '/shift/current', '/stays/active', '/availability/blocks', '/pos/menu', '/pos/checks', '/orders/screen'];
 const KEPT = 'kept:';
 const MAX_AGE = 24 * 3600 * 1000;
 const BOX = 'outbox';
@@ -26,7 +26,7 @@ const strip = (x) => (Array.isArray(x) ? x.map(strip) : x && typeof x === 'objec
   ? Object.fromEntries(Object.entries(x).filter(([k]) => !PRIVATE.has(k)).map(([k, v]) => [k, strip(v)])) : x);
 
 function keep(key, data, at) {
-  const reception = key === '/auth/me' ? data.user && (data.user.is_admin || data.user.permissions.includes('checkinout')) : can('checkinout');
+  const reception = key === '/auth/me' ? data.user && (data.user.is_admin || data.user.permissions.includes('checkinout')) : can(key === '/orders/screen' ? 'orders' : 'checkinout');
   if (!reception || document.body.classList.contains('logged-out')) return;
   try { localStorage.setItem(KEPT + key, JSON.stringify({ at, data: strip(data) })); } catch { /* storage full */ }
 }
@@ -166,6 +166,8 @@ function enqueue(path, body, key) {
   } else if (path === '/stays') {
     const room = overlay('/map', map).rooms.find((r) => r.id === body.room_id);
     // The questions the server would ask.
+    const least = Math.floor(((room?.rate || 0) * (100 - Number(settings.desk_discount_max ?? 50))) / 100);
+    if (body.price < least && !can('finance')) throw refuse('price_low', `Qiymət tarifdən çox aşağıdır. Resepşn ən çox ${settings.desk_discount_max ?? 50}% güzəşt edə bilər.`);
     if (room?.occupant) throw refuse('', `Otaq ${room.number} doludur (${room.occupant.guest_name}).`);
     if (room?.housekeeping === 'dirty' && !body.force) throw refuse('room_dirty', `Otaq ${room.number} çirkli kimi qeyd olunub.`);
     if (room?.booking && !body.force) throw refuse('room_reserved', `Otaq ${room.number} ${room.booking.guest_name} üçün bron edilib.`);
@@ -191,7 +193,7 @@ function change(key, fn) {
 }
 /** Try a refused entry again, changed by fn (another room, or into the current shift). */
 export function retry(key, fn = () => {}) {
-  change(key, (i) => { delete i.error; delete i.code; fn(i); });
+  change(key, (i) => { delete i.error; delete i.code; delete i.tries; fn(i); });
   return flush();
 }
 /** Forget an entry, and what was written on its stay after it. Returns how many. */
@@ -242,7 +244,14 @@ async function send() {
       });
       written++;
     } catch (e) {
-      if (e.network || e.status === 401 || e.status >= 500) break; // again later
+      if (e.status >= 500) {
+        // Again later; the same entry failing time after time must not hold up everything written after it.
+        const n = (i.tries || 0) + 1;
+        change(i.key, (x) => { x.tries = n; if (n >= 3) { x.error = 'Server bu yazını qəbul edə bilmir. Sonra yenidən yoxlayın və ya rəhbərə deyin.'; x.code = 'server'; } });
+        if (n >= 3) continue;
+        break;
+      }
+      if (e.network || e.status === 401) break; // again later
       // The guest is in the room already: the question about it was answered at the desk.
       if ((e.code === 'room_dirty' || e.code === 'room_reserved') && !i.body.force) change(i.key, (x) => { x.body.force = true; });
       else if (e.code === 'bad_phone' && i.body.phone) {
@@ -302,6 +311,8 @@ function onStays(list, i, ids) {
   if (i.path.endsWith('/checkout')) list.splice(list.indexOf(s), 1);
 }
 
+/** With blind count the totals aren't sent (null): they stay unknown, not "what was added since". */
+const plus = (o, k, n) => { if (o[k] != null) o[k] += n; };
 function onSheet(d, i, ids) {
   const sum = d.summary;
   if (i.path === '/reservations') {
@@ -309,7 +320,7 @@ function onSheet(d, i, ids) {
     const m = i.body.deposit_method || 'cash';
     if (!a) return;
     d.shift.last_activity = { at: i.at, by: i.who };
-    sum.reservations += a; sum.income += a; sum.net += a;
+    plus(sum, 'reservations', a); plus(sum, 'income', a); plus(sum, 'net', a);
     if (sum.in_by[m] != null) sum.in_by[m] += a;
     if (m === 'cash' && sum.expected_cash != null) sum.expected_cash += a;
     return;
@@ -318,7 +329,7 @@ function onSheet(d, i, ids) {
   onStays(d.in_house, i, ids);
   const take = (part, method, amount) => {
     if (!amount) return;
-    sum[part] += amount; sum[`${part}_by`][method] += amount; sum.income += amount; sum.net += amount;
+    plus(sum, part, amount); plus(sum[`${part}_by`], method, amount); plus(sum, 'income', amount); plus(sum, 'net', amount);
     if (sum.in_by[method] != null) sum.in_by[method] += amount;
     if (method === 'cash' && sum.expected_cash != null) sum.expected_cash += amount;
   };
@@ -371,8 +382,8 @@ function onSheet(d, i, ids) {
   const wage = i.path.endsWith('/wage');
   if (wage) { const name = i.label || i.body.name || ''; tx.description = tx.description ? `${name} — ${tx.description}` : name; tx.category = 'Əmək haqqı'; }
   d[wage ? 'wages' : 'expenses'].push(tx);
-  sum[wage ? 'wages' : 'expenses'] += amount;
-  sum.net -= amount;
+  plus(sum, wage ? 'wages' : 'expenses', amount);
+  plus(sum, 'net', -amount);
   if (sum.out_by[method] != null) sum.out_by[method] += amount;
   if (method === 'cash' && sum.expected_cash != null) sum.expected_cash -= amount;
 }

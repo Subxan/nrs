@@ -77,9 +77,10 @@ test('managing accounts', async () => {
   const { cookie } = await login('Anna', 'first-pass-1');
   assert.equal((await call('POST', '/users', { cookie, body: { username: 'Ben', password: 'short' } })).status, 400);
   assert.equal((await call('POST', '/users', { cookie, body: { username: 'has space', password: 'long-enough' } })).status, 400);
-  const ben = await call('POST', '/users', { cookie, body: { username: 'Ben', password: 'ben-pass-123' } });
+  assert.equal((await call('POST', '/users', { cookie, body: { username: 'Ben', password: 'long-enough' } })).status, 400, 'forgetting the group must not make an administrator');
+  const ben = await call('POST', '/users', { cookie, body: { username: 'Ben', password: 'ben-pass-123', group_id: 1 } });
   assert.equal(ben.status, 200);
-  assert.equal((await call('POST', '/users', { cookie, body: { username: 'BEN', password: 'another-pass' } })).status, 409);
+  assert.equal((await call('POST', '/users', { cookie, body: { username: 'BEN', password: 'another-pass', group_id: 1 } })).status, 409);
 
   const users = (await call('GET', '/users', { cookie })).data;
   assert.deepEqual(users.map((u) => u.username), ['Anna', 'Ben']);
@@ -109,7 +110,7 @@ test('too many failed logins from one address pauses logins for it', async () =>
 
 test('too many failed logins to one account pause it, whatever address they come from', async () => {
   const admin = await login('Anna', 'first-pass-1', { 'X-Forwarded-For': '203.0.113.11' });
-  assert.equal((await call('POST', '/users', { cookie: admin.cookie, body: { username: 'Target', password: 'target-pass-1' } })).status, 200);
+  assert.equal((await call('POST', '/users', { cookie: admin.cookie, body: { username: 'Target', password: 'target-pass-1', group_id: 1 } })).status, 200);
   for (let i = 0; i < 20; i++) {
     assert.equal((await login('target', 'guess' + i, { 'X-Forwarded-For': `198.51.100.${i}` })).status, 401);
   }

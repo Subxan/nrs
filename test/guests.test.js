@@ -26,7 +26,7 @@ const as = (cookie) => ({
   put: (u, b) => call(cookie, 'PUT', u, b),
 });
 const login = async (username, password) => (await call(null, 'POST', '/auth/login', { username, password })).cookie;
-const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+const day = (n) => new Date(Date.now() + n * 86400000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 
 let admin, rena, mira, rooms;
 
@@ -112,10 +112,14 @@ test('blacklist: reception is stopped, a manager may go ahead', async () => {
 });
 
 test('a reservation records who created it, checked the guest in (and in which shift) and out', async () => {
-  const r = (await rena.post('/reservations', { guest_name: 'Aysel Quliyeva', phone: '070 111 22 33', id_document: 'AA 1234567', room_id: rooms[4].id, check_in: day(0), check_out: day(1) })).data;
+  const made = await rena.post('/reservations', { guest_name: 'Aysel Quliyeva', phone: '070 111 22 33', id_document: 'AA 1234567', room_id: rooms[4].id, check_in: day(0), check_out: day(1) });
+  assert.equal(made.status, 200, JSON.stringify(made.data));
+  const r = made.data;
   assert.equal(r.created_by, 'Rena');
   const shiftId = (await rena.get('/shift/current')).data.shift.id;
-  const ci = (await rena.post(`/reservations/${r.id}/checkin`)).data;
+  const inn = await rena.post(`/reservations/${r.id}/checkin`);
+  assert.equal(inn.status, 200, JSON.stringify(inn.data));
+  const ci = inn.data;
   assert.equal(ci.checked_in_by, 'Rena');
   assert.equal(ci.checkin_shift_id, shiftId);
   const co = await rena.post(`/reservations/${r.id}/checkout`, { payment: { amount: 3000, method: 'cash' } });

@@ -211,8 +211,8 @@ async function timeline(el, ctx) {
   const start = isDate(ctx.query.start) ? ctx.query.start : addDays(t, -1);
   const days = [7, 14, 30].includes(Number(ctx.query.days)) ? Number(ctx.query.days) : 14;
   const end = addDays(start, days); // exclusive
-  const [rooms, res] = await Promise.all([
-    get('/rooms'),
+  const [rooms, stays, res] = await Promise.all([
+    get('/rooms'), get(`/stays/calendar?from=${start}&to=${addDays(end, -1)}`),
     get(`/reservations?status=booked,checked_in,checked_out&from=${start}&to=${addDays(end, -1)}`),
   ]);
   if (!ctx.isCurrent()) return;
@@ -235,12 +235,27 @@ async function timeline(el, ctx) {
                  style="grid-column:${s + 2} / ${e + 2}" href="#/reservations/${r.id}"
                  title="${esc(r.guest_name)} · ${fmtShort(r.check_in)} → ${fmtShort(r.check_out)}">${esc(r.guest_name)}</a>`;
     }).join('');
+    // 12-hour guests: those of the same days share a bar; beside a booking of these days it is a thin one below it.
+    const groups = [];
+    for (const x of stays.filter((y) => y.room_id === room.id)) {
+      const s = Math.max(0, nightsBetween(start, x.started_at.slice(0, 10)));
+      const e = Math.min(days, Math.max(s + 1, nightsBetween(start, (x.ended_at || x.due_at).slice(0, 10))));
+      const last = groups.at(-1);
+      if (e <= s) continue;
+      if (last && s < last.e) { last.list.push(x); last.e = Math.max(last.e, e); } else groups.push({ s, e, list: [x] });
+    }
+    const short = groups.map(({ s, e, list }) => {
+      const now = list.find((x) => x.status === 'in');
+      const both = res.some((r) => r.room_id === room.id && nightsBetween(start, r.check_in) < e && nightsBetween(start, r.check_out) > s);
+      return `<button type="button" class="tl-bar tl-stay ${now ? 'st-occupied' : 'st-past'} ${both ? 'thin' : ''}" style="grid-column:${s + 2} / ${e + 2}" data-stay="${(now || list.at(-1)).id}"
+        title="12 saatlıq: ${esc(list.map((x) => `${x.guest_name} ${fmtShort(x.started_at.slice(0, 10))} ${timeOf(x.started_at)} → ${timeOf(x.ended_at || x.due_at)}`).join('; '))}">${both ? '' : list.length > 1 ? `${list.length} giriş` : esc(list[0].guest_name)}</button>`;
+    }).join('');
     return `
       <div class="tl-row" style="${cols}">
         <div class="tl-label"><strong>${esc(room.number)}</strong><span>${esc(room.type)}</span>
           ${room.housekeeping !== 'clean' ? `<i class="hk-dot ${room.housekeeping}" title="${HK[room.housekeeping]}"></i>` : ''}</div>
         ${dates.map((d, i) => `<button class="tl-cell ${dayClass(d)}" style="grid-column:${i + 2}" data-room="${room.id}" data-day="${d}" ${canBook ? `title="Otaq ${esc(room.number)} — ${fmtShort(d)} gecəsindən bron et"` : ''} ${d < t || !canBook ? 'disabled' : ''}></button>`).join('')}
-        ${bars}
+        ${bars}${short}
       </div>`;
   };
 
@@ -275,6 +290,7 @@ async function timeline(el, ctx) {
   el.querySelector('[data-date]').addEventListener('change', (e) => isDate(e.target.value) && go({ start: e.target.value }));
   el.querySelector('[data-today]').addEventListener('click', () => go({ start: addDays(t, -1) }));
   el.querySelectorAll('[data-days]').forEach((b) => b.addEventListener('click', () => go({ days: b.dataset.days })));
+  el.querySelectorAll('[data-stay]').forEach((b) => b.addEventListener('click', () => openStayDetails(Number(b.dataset.stay))));
   el.querySelectorAll('.tl-cell').forEach((c) => c.addEventListener('click', () =>
     openReservationForm({ room_id: Number(c.dataset.room), check_in: c.dataset.day })));
 }

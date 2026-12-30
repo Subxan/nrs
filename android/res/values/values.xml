@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">NRS Hotel</string>
+  <color name="back">#0F141C</color>
+  <style name="App" parent="@android:style/Theme.Material.NoActionBar">
+    <item name="android:windowBackground">@color/back</item>
+    <item name="android:statusBarColor">@color/back</item>
+    <item name="android:navigationBarColor">@color/back</item>
+    <item name="android:colorAccent">#2463EB</item>
+  </style>
+</resources>

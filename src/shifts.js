@@ -9,9 +9,9 @@
 import { disconnectPhoneOf } from './phone.js';
 import { readinessAlerts, readinessText } from './readiness.js';
 import { db, tx, getSettings } from './db.js';
-import { HttpError, nowStamp, writtenAt, phoneNo, finNo, str, int, oneOf, date } from './util.js';
+import { HttpError, nowStamp, writtenAt, phoneNo, finNo, str, int, cents, oneOf, date } from './util.js';
 import { can } from './auth.js';
-import { initGuests, resolveGuest, assertNotBlacklisted, autoRegular, correctGuest, setFin, guestSummary } from './guests.js';
+import { initGuests, resolveGuest, assertNotBlacklisted, assertNotAlike, autoRegular, correctGuest, setFin, guestSummary } from './guests.js';
 import { filesOfGuest, isReception } from './files.js';
 
 db.exec(`
@@ -65,6 +65,24 @@ if (!txCols.includes('shift_id')) {
 // Money taken on the restaurant's sales screen belongs to its bill (src/pos.js).
 if (!txCols.includes('check_id')) db.exec('ALTER TABLE transactions ADD COLUMN check_id INTEGER; CREATE INDEX IF NOT EXISTS idx_tx_check ON transactions(check_id)');
 if (!txCols.includes('settles')) db.exec('ALTER TABLE transactions ADD COLUMN settles INTEGER NOT NULL DEFAULT 0');
+// What should have been in the drawer when it was counted. The difference stays what it was that day; an entry
+// corrected afterwards shows beside it (later_change).
+const shiftCols = db.prepare('PRAGMA table_info(shifts)').all().map((c) => c.name);
+if (!shiftCols.includes('closed_expected')) db.exec('ALTER TABLE shifts ADD COLUMN closed_expected INTEGER');
+db.exec(`
+-- Cash that left the drawer without being spent (given to the owner) or was put into it (change): not income, not an expense.
+CREATE TABLE IF NOT EXISTS cash_moves (
+  id INTEGER PRIMARY KEY, shift_id INTEGER NOT NULL REFERENCES shifts(id), kind TEXT NOT NULL CHECK (kind IN ('out','in')),
+  amount INTEGER NOT NULL CHECK (amount > 0), note TEXT NOT NULL DEFAULT '', at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '',
+  voided INTEGER NOT NULL DEFAULT 0, voided_at TEXT, voided_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cash_moves ON cash_moves(shift_id);
+CREATE TABLE IF NOT EXISTS shift_changes (
+  id INTEGER PRIMARY KEY, shift_id INTEGER NOT NULL REFERENCES shifts(id), at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '',
+  old_value INTEGER, new_value INTEGER, reason TEXT NOT NULL DEFAULT ''
+);`);
+// What the stay would cost at the hotel's prices (the room, and the added hours): a sale below it shows in the report.
+if (!db.prepare('PRAGMA table_info(stays)').all().some((c) => c.name === 'full_price')) db.exec('ALTER TABLE stays ADD COLUMN full_price INTEGER NOT NULL DEFAULT 0');
 initGuests();
 
 // Who changed what on a 12-hour stay (price, name, time…), like reservation_changes.
@@ -181,6 +199,22 @@ const owed = (stayId) => {
   return status === 'void' ? { due: 0, res_due: 0 } : { due, res_due };
 };
 
+// The price reception may go down to; below it a manager decides.
+export const deskLimit = () => Math.min(100, Math.max(0, Number(getSettings().desk_discount_max)));
+export function assertPrice(user, price, full, what = 'Qiymət') {
+  if (can(user, 'finance') || price >= Math.floor((full * (100 - deskLimit())) / 100)) return;
+  throw new HttpError(403, `${what} tarifdən (${(full / 100).toFixed(2).replace('.', ',')}) çox aşağıdır. Resepşn ən çox ${deskLimit()}% güzəşt edə bilər, artığını rəhbər yazmalıdır.`, 'price_low');
+}
+
+/** Guests of 12-hour stays who left owing something, the latest first. */
+export const stayDebts = (guestId = 0) => db.prepare(`
+  WITH t AS (SELECT stay_id, SUM(CASE WHEN type = 'charge' THEN amount WHEN type = 'income' AND (category = 'Otaq' OR settles = 1) THEN -amount ELSE 0 END) AS n
+             FROM transactions WHERE stay_id IS NOT NULL AND voided = 0 GROUP BY stay_id)
+  SELECT s.id, s.guest_id, s.guest_name, r.number AS room_number, s.started_at, s.ended_at, s.ended_by, s.price + COALESCE(t.n, 0) AS due
+  FROM stays s JOIN rooms r ON r.id = s.room_id LEFT JOIN t ON t.stay_id = s.id
+  WHERE s.status = 'out' AND s.price + COALESCE(t.n, 0) > 0 ${guestId ? 'AND s.guest_id = ?' : ''}
+  ORDER BY s.ended_at DESC LIMIT 200`).all(...(guestId ? [guestId] : []));
+
 /** Has the money for this unpaid restaurant order (a charge on a stay) been taken already? Then it can't simply be removed. */
 export function orderPaid(t) {
   if (t.type !== 'charge' || !t.stay_id) return false;
@@ -202,9 +236,11 @@ const groupOf = (username) => (username
  * A shift's totals, like the bottom of the Excel sheet. rows: its live (not voided) entries, one by one or
  * already added up by type, category and method — the sheet and the lists of shifts use the same arithmetic.
  */
-function summarize(shift, rows, stayCount) {
+function summarize(shift, rows, stayCount, moved = { out: 0, in: 0 }) {
   const sum = (list) => list.reduce((a, t) => a + t.amount, 0);
-  const byMethod = (list) => Object.fromEntries(METHODS.map((m) => [m, sum(list.filter((t) => t.method === m))]));
+  // 'other': entries from before the methods were three.
+  const byMethod = (list) => ({ ...Object.fromEntries(METHODS.map((m) => [m, sum(list.filter((t) => t.method === m))])),
+    other: sum(list.filter((t) => !METHODS.includes(t.method))) });
   const of = (type, test = () => true) => rows.filter((t) => t.type === type && test(t.category));
   const roomTx = of('income', (c) => c === ROOM);
   const resTx = of('income', (c) => c === RESTAURANT);
@@ -217,7 +253,8 @@ function summarize(shift, rows, stayCount) {
   const income = sum(ins) - sum(refundTx);
   const inBy = byMethod(ins);
   const outBy = byMethod([...expTx, ...wageTx, ...refundTx]);
-  const expected_cash = shift.opening_cash + inBy.cash - outBy.cash;
+  const expected_cash = shift.opening_cash + inBy.cash - outBy.cash + moved.in - moved.out;
+  const atClosing = shift.closed_expected ?? expected_cash;
   // Handover: what this shift started with against what the previous shift counted.
   const prev = db.prepare('SELECT counted_cash FROM shifts WHERE id < ? AND closed_at IS NOT NULL ORDER BY id DESC LIMIT 1').get(shift.id);
   return {
@@ -233,7 +270,10 @@ function summarize(shift, rows, stayCount) {
     opening_cash: shift.opening_cash,
     expected_cash,
     counted_cash: shift.counted_cash,
-    difference: shift.counted_cash == null ? null : shift.counted_cash - expected_cash,
+    taken_out: moved.out, put_in: moved.in,
+    difference: shift.counted_cash == null ? null : shift.counted_cash - atClosing,
+    closed_expected: atClosing,
+    later_change: shift.counted_cash == null ? 0 : expected_cash - atClosing, // corrected after the drawer was counted
     stays: stayCount,
     handover_diff: prev && prev.counted_cash != null ? shift.opening_cash - prev.counted_cash : null,
   };
@@ -252,7 +292,17 @@ function summaries(shifts) {
   }
   const stays = new Map(db.prepare(`SELECT shift_id, COUNT(*) AS n FROM stays WHERE shift_id BETWEEN ? AND ? AND status != 'void' GROUP BY shift_id`)
     .all(...range).map((r) => [r.shift_id, r.n]));
-  return new Map(shifts.map((s) => [s.id, summarize(s, rows.get(s.id) || [], stays.get(s.id) || 0)]));
+  const moved = new Map();
+  for (const m of db.prepare('SELECT shift_id, kind, SUM(amount) AS n FROM cash_moves WHERE voided = 0 AND shift_id BETWEEN ? AND ? GROUP BY shift_id, kind').all(...range)) {
+    moved.set(m.shift_id, { out: 0, in: 0, ...moved.get(m.shift_id), [m.kind]: m.n });
+  }
+  return new Map(shifts.map((s) => [s.id, summarize(s, rows.get(s.id) || [], stays.get(s.id) || 0, moved.get(s.id))]));
+}
+// Shifts closed before the figure was kept: as it stands now.
+{
+  const old = db.prepare('SELECT * FROM shifts WHERE closed_at IS NOT NULL AND closed_expected IS NULL').all();
+  const sums = summaries(old);
+  tx(() => { for (const s of old) db.prepare('UPDATE shifts SET closed_expected = ? WHERE id = ?').run(sums.get(s.id).expected_cash, s.id); });
 }
 
 /** The latest thing written in a shift, and by whom — so the owner can see the desk is active. */
@@ -300,25 +350,30 @@ function sheet(shiftId) {
   const expenses = txs.filter((t) => t.type === 'expense' && t.category !== WAGE);
   const wages = txs.filter((t) => t.type === 'expense' && t.category === WAGE);
 
-  const summary = summarize(shift, live, stays.filter((s) => !s.earlier_shift && s.status !== 'void').length);
-  return { shift, stays, restaurant, other_income: otherIncome, reservation_money: reservationMoney, expenses, wages, summary };
+  const cash_moves = db.prepare('SELECT * FROM cash_moves WHERE shift_id = ? ORDER BY id').all(shiftId);
+  const moved = (kind) => sum(cash_moves.filter((m) => m.kind === kind && !m.voided));
+  const summary = summarize(shift, live, stays.filter((s) => !s.earlier_shift && s.status !== 'void').length, { out: moved('out'), in: moved('in') });
+  const count_changes = db.prepare('SELECT at, by, old_value, new_value, reason FROM shift_changes WHERE shift_id = ? ORDER BY id').all(shiftId);
+  return { cash_moves, count_changes, shift, stays, restaurant, other_income: otherIncome, reservation_money: reservationMoney, expenses, wages, summary };
 }
 
 // ---- staff (for paying daily wages from a list)
 
 // ---- routes
-export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden, bookedGuests, assertNoOpenBill }) {
+export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, who, forbidden, bookedGuests, assertNoOpenBill, openBills, daysSinceDownload }) {
   const canSee = (user) => can(user, 'shift') || can(user, 'checkinout') || can(user, 'finance');
-  const money = (v, name) => int(v, name, { min: 0, def: 0 });
+  const money = (v, name) => cents(v, name, { def: 0 });
 
   // The open shift (with its sheet), or what the next one would start with.
   // With blind count on, while the shift is open only the finance permission sees what the drawer should
   // hold; reception counts first and sees the difference after closing.
   const forViewer = (data, user) => {
     if (!data.shift.closed_at && blindCount() && !can(user, 'finance')) {
-      // Nor the cash totals the answer could be worked out from.
-      const { in_by, out_by } = data.summary;
-      data.summary = { ...data.summary, expected_cash: null, difference: null, in_by: { ...in_by, cash: null }, out_by: { ...out_by, cash: null } };
+      // Nor the totals the answer could be worked out from: they come after the count.
+      const hide = (m) => m && { ...m, cash: null };
+      const { in_by, out_by, room_by, restaurant_by } = data.summary;
+      data.summary = { ...data.summary, expected_cash: null, difference: null, closed_expected: null, in_by: hide(in_by), out_by: hide(out_by), room_by: hide(room_by), restaurant_by: hide(restaurant_by),
+        room: null, restaurant: null, other_income: null, reservations: null, income: null, expenses: null, wages: null, net: null };
       data.blind = true;
     }
     return data;
@@ -332,7 +387,8 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
   const extras = () => ({ stay_hours: stayHours(), blind_count: blindCount(), in_house: activeStays(),
     // Guests who came with a reservation are in the rooms too: the same list on the shift page.
     in_house_booked: bookedGuests().map((r) => ({ id: r.id, room_id: r.room_id, room_number: r.room_number, guest_name: r.guest_name,
-      started_at: r.checked_in_at || `${r.check_in} 14:00`, due_at: r.late_until || `${r.check_out} ${getSettings().checkout_time || '12:00'}`, due: r.due })) });
+      started_at: r.checked_in_at || `${r.check_in} 14:00`, due_at: r.late_until || `${r.check_out} ${getSettings().checkout_time || '12:00'}`, due: r.due })),
+    debts: stayDebts() });
 
   route('GET', '/api/shift/current', 'any', ({ user }) => {
     if (!canSee(user)) throw forbidden();
@@ -352,7 +408,7 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
   });
 
   // ---- the owner's dashboard: everything at a glance (finance permission)
-  route('GET', '/api/dashboard', 'finance', () => {
+  route('GET', '/api/dashboard', 'finance', ({ user }) => {
     const now = nowStamp();
     const day = now.slice(0, 10);
     const open = openShift();
@@ -401,12 +457,16 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const overdue = stays.filter((x) => x.due_at <= now);
     for (const x of overdue) alerts.push({ kind: 'overdue', level: 'bad', text: `Otaq ${x.room_number}: ${x.guest_name} — vaxtı ${x.due_at.slice(11)}-da bitib` });
     for (const x of stays.filter((x) => x.due > 0)) alerts.push({ kind: 'debt', level: 'warn', text: `Otaq ${x.room_number}: ${x.guest_name} — borc` , amount: x.due });
+    const debts = stayDebts();
+    if (debts.length) alerts.push({ kind: 'left_debt', level: 'warn', text: `${debts.length} qonaq borcla çıxıb`, amount: debts.reduce((a, x) => a + x.due, 0), href: '#/money' });
     for (const r of recent) {
       if (r.difference) alerts.push({ kind: 'cash', level: r.difference < 0 ? 'bad' : 'warn', text: `Növbə #${r.id} (${r.closed_by || 'naməlum'}): kassa fərqi`, amount: r.difference, href: `#/shift/${r.id}` });
       if (r.handover_diff) alerts.push({ kind: 'handover', level: 'warn', text: `Növbə #${r.id}: təhvil fərqi`, amount: r.handover_diff, href: `#/shift/${r.id}` });
     }
     if (cur && cur.shift.opened_at.slice(0, 10) < back(1)) alerts.push({ kind: 'long', level: 'warn', text: `Növbə #${cur.shift.id} 24 saatdan çoxdur açıqdır`, href: '#/shift' });
     if (!cur) alerts.push({ kind: 'noshift', level: 'warn', text: 'Hazırda açıq növbə yoxdur — pul yazıla bilməz', href: '#/shift' });
+    const age = can(user, 'admin') ? daysSinceDownload() : 0;
+    if (age === null || age > 7) alerts.push({ kind: 'backup', level: 'warn', text: age === null ? 'Bazanın nüsxəsi hələ heç vaxt yüklənməyib' : `Bazanın nüsxəsi ${age} gündür yüklənmir`, href: '#/settings' });
     // Today's guests whose room isn't ready (or is ready while they wait) come first.
     const ready = readinessAlerts(busy).map((x) => ({
       kind: `room_${x.level}`, level: x.level === 'arriving' ? 'warn' : x.level === 'ready' ? 'good' : 'bad', text: readinessText(x),
@@ -433,6 +493,13 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     };
   });
 
+  // For the calendar: 12-hour stays that touch these days.
+  route('GET', '/api/stays/calendar', 'reservations.view', ({ query }) => {
+    const day = (v) => { if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) throw new HttpError(400, 'Tarix düzgün deyil'); return v; };
+    return db.prepare(`SELECT id, room_id, guest_name, started_at, due_at, ended_at, status FROM stays WHERE status != 'void' AND started_at <= ? AND COALESCE(ended_at, due_at) >= ?
+      ORDER BY started_at LIMIT 3000`).all(`${day(query.to)} 99`, day(query.from));
+  });
+
   route('GET', '/api/stays/active', 'any', ({ user }) => {
     if (!canSee(user)) throw forbidden();
     return { now: nowStamp(), stays: activeStays() };
@@ -455,14 +522,53 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     return sheet(openNew(user, opening));
   }));
 
+  const keepExpected = (id) => db.prepare('UPDATE shifts SET closed_expected = ? WHERE id = ?').run(sheet(id).summary.expected_cash, id);
+
+  // A count typed wrong is put right by finance; what it was, who changed it and why stays on the sheet.
+  route('POST', '/api/shifts/:id/count', 'finance', ({ params, body, user }) => tx(() => {
+    const s = shiftById(int(params.id, 'id'));
+    if (!s.closed_at) throw new HttpError(400, 'Növbə hələ bağlanmayıb.');
+    const cash = counted(body, 'Sayılan nağd');
+    const reason = str(body.reason, 200);
+    if (!reason) throw new HttpError(400, 'Səbəbi yazın');
+    if (cash === s.counted_cash) throw new HttpError(400, 'Məbləğ dəyişməyib');
+    db.prepare('INSERT INTO shift_changes(shift_id, at, by, old_value, new_value, reason) VALUES (?, ?, ?, ?, ?, ?)').run(s.id, nowStamp(), who(user), s.counted_cash, cash, reason);
+    db.prepare('UPDATE shifts SET counted_cash = ? WHERE id = ?').run(cash, s.id);
+    return sheet(s.id);
+  }));
+
+  // Cash given to the owner, or change put into the drawer: moves the drawer, not the takings.
+  route('POST', '/api/shift/cash-move', 'shift', ({ body, user }) => tx(() => {
+    const s = requireOpenShift(user);
+    const kind = oneOf(body.kind || 'out', ['out', 'in'], 'Növ');
+    const note = str(body.note, 200);
+    if (!note) throw new HttpError(400, kind === 'out' ? 'Pulun kimə verildiyini yazın' : 'Pulu kimin qoyduğunu yazın');
+    const { lastInsertRowid } = db.prepare('INSERT INTO cash_moves(shift_id, kind, amount, note, at, by) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(s.id, kind, positive(body.amount, 'Məbləğ'), note, nowStamp(), who(user));
+    return db.prepare('SELECT * FROM cash_moves WHERE id = ?').get(lastInsertRowid);
+  }));
+  route('POST', '/api/shift/cash-move/:id/void', 'shift', ({ params, user }) => tx(() => {
+    const m = db.prepare('SELECT * FROM cash_moves WHERE id = ?').get(int(params.id, 'id'));
+    if (!m) throw new HttpError(404, 'Yazı tapılmadı');
+    if (m.voided) throw new HttpError(400, 'Bu yazı artıq ləğv edilib.');
+    if (m.shift_id !== currentShiftId()) requirePerm(user, 'finance');
+    assertOnDuty(user);
+    db.prepare('UPDATE cash_moves SET voided = 1, voided_at = ?, voided_by = ? WHERE id = ?').run(nowStamp(), who(user), m.id);
+  }));
+
   // Only the person on duty (or finance) closes their shift.
   route('POST', '/api/shift/close', 'shift', ({ body, user }) => tx(() => {
     const s = requireOpenShift();
     if (!ownsShift(user, s)) {
       throw new HttpError(403, `Bu növbə ${s.opened_by || 'başqa işçi'}-dədir. Onu "Növbəni təhvil al" ilə qəbul edin.`, 'not_on_duty');
     }
+    const cash = counted(body, 'Sayılan nağd');
+    // A bill nobody closed is money nobody took: said once, then it goes to the next shift.
+    const left = openBills();
+    if (left.n && !body.force) throw new HttpError(409, `Restoranda bağlanmamış ${left.n} hesab var (${(left.sum / 100).toFixed(2).replace('.', ',')}).`, 'open_checks');
     db.prepare('UPDATE shifts SET closed_at = ?, closed_by = ?, counted_cash = ?, notes = ? WHERE id = ?')
-      .run(nowStamp(), who(user), counted(body, 'Sayılan nağd'), str(body.notes, 2000), s.id);
+      .run(nowStamp(), who(user), cash, str(body.notes, 2000), s.id);
+    keepExpected(s.id);
     disconnectPhoneOf(s.opened_by);
     return sheet(s.id);
   }));
@@ -476,6 +582,7 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const note = [`Növbəni ${who(user) || '—'} təhvil aldı (bağlanmamışdı).`, str(body.notes, 1500)].filter(Boolean).join(' ');
     db.prepare('UPDATE shifts SET closed_at = ?, closed_by = ?, counted_cash = ?, notes = ? WHERE id = ?')
       .run(nowStamp(), who(user), cash, s.notes ? `${s.notes}\n${note}` : note, s.id);
+    keepExpected(s.id);
     disconnectPhoneOf(s.opened_by);
     const old = sheet(s.id).summary;
     return { closed_id: s.id, handed_over_by: s.opened_by, difference: old.difference, ...sheet(openNew(user, cash)) };
@@ -489,7 +596,7 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     return shown.map((s) => {
       const { summary } = forViewer({ shift: s, summary: sums.get(s.id) }, user);
       return { ...s, income: summary.income, expenses: summary.expenses + summary.wages, net: summary.net,
-        expected_cash: summary.expected_cash, difference: summary.difference, stays: summary.stays,
+        expected_cash: summary.expected_cash, difference: summary.difference, later_change: summary.later_change, stays: summary.stays,
         handover_diff: summary.handover_diff };
     });
   });
@@ -510,7 +617,7 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
           notes: sh.notes, stays: m.stays, room: m.room, restaurant: m.restaurant, other: m.other_income + m.reservations,
           income: m.income, expenses: m.expenses, wages: m.wages, net: m.net,
           cash_in: m.in_by.cash, card_in: m.in_by.card - m.out_by.card, transfer_in: m.in_by.transfer - m.out_by.transfer,
-          handover_diff: m.handover_diff, opening_cash: m.opening_cash, expected_cash: m.expected_cash, counted_cash: m.counted_cash, difference: m.difference,
+          handover_diff: m.handover_diff, opening_cash: m.opening_cash, expected_cash: m.expected_cash, counted_cash: m.counted_cash, difference: m.difference, later_change: m.later_change, taken_out: m.taken_out,
           person: sh.closed_by || sh.opened_by || 'naməlum',
         };
       });
@@ -518,6 +625,7 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const person = str(query.person, 60);
     const rows = person ? all.filter((r) => sameName(r.person, person)) : all;
     const keys = ['stays', 'room', 'restaurant', 'other', 'income', 'expenses', 'wages', 'net', 'cash_in', 'card_in', 'transfer_in'];
+    keys.push('taken_out');
     const totals = Object.fromEntries(keys.map((k) => [k, rows.reduce((a, r) => a + r[k], 0)]));
     const closed = rows.filter((r) => r.closed_at);
     totals.shifts = rows.length;
@@ -541,7 +649,11 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
       }
       people.set(r.person, p);
     }
-    return { from: query.from || '', to: query.to || '', person, rows, totals, by_person: [...people.values()].sort((a, b) => b.shifts - a.shifts) };
+    // Rooms sold below their price, by whom.
+    const low = db.prepare(`SELECT s.id, s.shift_id, s.started_at, s.guest_name, s.price, s.created_by, s.full_price, r.number AS room_number
+      FROM stays s JOIN rooms r ON r.id = s.room_id WHERE s.status != 'void' AND s.price < s.full_price AND substr(s.started_at, 1, 10) BETWEEN ? AND ?
+      ORDER BY s.id DESC LIMIT 500`).all(from, to).filter((x) => !person || sameName(x.created_by, person));
+    return { from: query.from || '', to: query.to || '', person, rows, totals, low_prices: low, by_person: [...people.values()].sort((a, b) => b.shifts - a.shifts) };
   });
 
   // Everything paid out in a period, newest day first; who got how much in wages, and what the rest went on.
@@ -610,18 +722,20 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const due = addHours(started, hours);
     assertNotBooked(room, started, due, body.force);
     const price = body.price === undefined || body.price === '' ? room.rate : money(body.price, 'Qiymət');
+    assertPrice(user, price, room.rate);
     const phone = phoneNo(body.phone);
     const guest_id = resolveGuest({ guest_id: body.guest_id, name: guest_name, phone, id_document: str(body.id_document, 80), fin: finNo(body.fin), regular: !!body.regular }, who(user));
     assertNotBlacklisted(guest_id, user, !!body.force_blacklist);
+    assertNotAlike(guest_id, user, !!body.not_same_person);
     const regular = db.prepare('SELECT regular FROM guests WHERE id = ?').get(guest_id).regular;
     const cash = money(body.cash, 'Nağd');
     const pos = money(body.pos, 'POS');
     const transfer = money(body.transfer, 'Köçürmə');
     const { lastInsertRowid } = db.prepare(`
-      INSERT INTO stays(shift_id, room_id, guest_name, phone, regular, persons, started_at, due_at, price, notes, created_by, guest_id, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      INSERT INTO stays(shift_id, room_id, guest_name, phone, regular, persons, started_at, due_at, price, notes, created_by, guest_id, created_at, full_price)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(shift.id, room.id, guest_name, phone, regular,
-        int(body.persons, 'Nəfər', { min: 1, max: 20, def: 1 }), started, due, price, str(body.notes, 500), who(user), guest_id, writtenAt());
+        int(body.persons, 'Nəfər', { min: 1, max: 20, def: 1 }), started, due, price, str(body.notes, 500), who(user), guest_id, writtenAt(), room.rate);
     const id = Number(lastInsertRowid);
     autoRegular(guest_id); // the 3rd visit makes the guest DM
     payStay(id, { cash, pos, transfer }, user);
@@ -682,6 +796,12 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const price = body.price === undefined || s.status === 'void' ? s.price : money(body.price, 'Qiymət');
     // The price is the shift's money; a phone number can be corrected between shifts too.
     if (price !== s.price || openShift()) assertOnDuty(user);
+    if (price < s.price) {
+      assertPrice(user, price, s.full_price || roomById(s.room_id).rate);
+      if (s.status === 'out' && s.shift_id !== currentShiftId() && !can(user, 'finance')) {
+        throw new HttpError(403, 'Qonaq əvvəlki növbədə çıxıb. Onun qiymətini yalnız rəhbər azalda bilər.', 'closed_shift');
+      }
+    }
     const guest_name = body.guest_name === undefined ? s.guest_name : str(body.guest_name, 120);
     if (!guest_name) throw new HttpError(400, 'Qonağın adı tələb olunur');
     const phone = body.phone === undefined ? s.phone : phoneNo(body.phone, s.phone);
@@ -724,10 +844,12 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     const hours = body.hours === undefined || body.hours === '' ? stayHours() : int(body.hours, 'Saat', { min: 1, max: 72 });
     const rate = roomById(s.room_id).rate;
     const add = body.price === undefined || body.price === '' ? (hours === stayHours() ? rate : hours * hourRate(rate)) : money(body.price, 'Qiymət');
+    const usual = hours === stayHours() ? rate : hours * hourRate(rate);
+    assertPrice(user, add, usual, 'Uzatmanın qiyməti');
     const due = addHours(s.due_at, hours);
     // Somebody may be booked into the room for the added time: ask first, as when the stay is written.
     assertNotBooked(roomById(s.room_id), s.started_at, due, body.force);
-    db.prepare('UPDATE stays SET due_at = ?, price = price + ? WHERE id = ?').run(due, add, s.id);
+    db.prepare('UPDATE stays SET due_at = ?, price = price + ?, full_price = full_price + ? WHERE id = ?').run(due, add, usual, s.id);
     logStayChanges(s, stayById(s.id), who(user));
     payStay(s.id, payment(body), user);
     return stayById(s.id);
@@ -743,9 +865,10 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     if (room.id === from.id) throw new HttpError(400, 'Qonaq onsuz da bu otaqdadır.');
     const price = body.price === undefined || body.price === '' ? s.price : money(body.price, 'Qiymət');
     if (price !== s.price || openShift()) assertOnDuty(user);
+    if (price < s.price) assertPrice(user, price, s.full_price - from.rate + room.rate);
     assertUsable(room, body.force);
     assertNotBooked(room, nowStamp(), s.due_at, body.force);
-    db.prepare('UPDATE stays SET room_id = ?, price = ? WHERE id = ?').run(room.id, price, s.id);
+    db.prepare('UPDATE stays SET room_id = ?, price = ?, full_price = CASE WHEN full_price > 0 THEN MAX(0, full_price - ? + ?) ELSE 0 END WHERE id = ?').run(room.id, price, from.rate, room.rate, s.id);
     if (!body.unused) db.prepare("UPDATE rooms SET housekeeping = 'dirty' WHERE id = ?").run(from.id);
     logStayChange(s.id, who(user), 'room', from.number, room.number);
     const after = stayById(s.id);

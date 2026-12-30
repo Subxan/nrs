@@ -11,7 +11,55 @@ import { db, DATA_DIR } from './db.js';
 import { HttpError, nowStamp, str, int, oneOf } from './util.js';
 import { can } from './auth.js';
 
-export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
+const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
+// With FILES_KEY set (any long secret, kept outside the data folder) the documents are encrypted on the disk: a copy of
+// the folder alone shows nobody's ID card. The backup the administrator downloads holds them readable again.
+const KEY = process.env.FILES_KEY ? crypto.scryptSync(process.env.FILES_KEY, 'nrs-files', 32) : null;
+const MARK = Buffer.from('NRS1');
+function seal(data) {
+  if (!KEY) return data;
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', KEY, iv);
+  const body = Buffer.concat([c.update(data), c.final()]);
+  return Buffer.concat([MARK, iv, c.getAuthTag(), body]);
+}
+function unseal(data) {
+  if (!data.subarray(0, 4).equals(MARK)) return data;
+  if (!KEY) throw new HttpError(500, 'Fayl şifrələnib, serverdə açarı (FILES_KEY) yoxdur');
+  const d = crypto.createDecipheriv('aes-256-gcm', KEY, data.subarray(4, 16));
+  d.setAuthTag(data.subarray(16, 32));
+  try { return Buffer.concat([d.update(data.subarray(32)), d.final()]); } catch { throw new HttpError(500, 'Fayl açılmadı: serverin açarı (FILES_KEY) dəyişib'); }
+}
+const readUpload = (stored) => unseal(fs.readFileSync(path.join(UPLOAD_DIR, stored)));
+/** For the backup: the file as it is on the disk, or its readable contents. */
+export const uploadSource = (stored) => (KEY && fs.existsSync(path.join(UPLOAD_DIR, stored)) ? { data: readUpload(stored) } : { path: path.join(UPLOAD_DIR, stored) });
+/** Files from before the key was set are encrypted too, a few at a time (called daily). */
+export function sealOldFiles() {
+  if (!KEY) return;
+  for (const { stored } of db.prepare('SELECT stored FROM guest_files').all()) {
+    const file = path.join(UPLOAD_DIR, stored);
+    try {
+      const data = fs.readFileSync(file);
+      if (data.subarray(0, 4).equals(MARK)) continue;
+      fs.writeFileSync(`${file}.part`, seal(data));
+      fs.renameSync(`${file}.part`, file);
+    } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+}
+/** Photos of guests who haven't been here for so many months are deleted, when the hotel has chosen that (0: never). */
+export function dropOldFiles(months, day) {
+  if (!(months > 0)) return 0;
+  const d = new Date(`${day}T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() - months);
+  const before = d.toISOString().slice(0, 10);
+  const old = db.prepare(`SELECT f.id, f.stored FROM guest_files f WHERE substr(f.created_at, 1, 10) < ?
+    AND NOT EXISTS (SELECT 1 FROM stays s WHERE s.guest_id = f.guest_id AND (s.status = 'in' OR s.started_at >= ?))
+    AND NOT EXISTS (SELECT 1 FROM reservations r WHERE r.guest_id = f.guest_id AND r.check_out >= ?)`).all(before, before, before);
+  for (const f of old) {
+    db.prepare('DELETE FROM guest_files WHERE id = ?').run(f.id);
+    fs.rmSync(path.join(UPLOAD_DIR, f.stored), { force: true });
+  }
+  return old.length;
+}
 /** The largest file accepted (after the browser has shrunk photos). */
 export const MAX_FILE = 8 * 1024 * 1024;
 
@@ -89,7 +137,7 @@ export function registerFileRoutes({ route, forbidden, who }) {
     const name = (str(body.name, 120) || 'sened').replace(/[\\/:*?"<>|\r\n]/g, '_');
     const stored = crypto.randomBytes(16).toString('hex') + kind.ext;
     fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-    fs.writeFileSync(path.join(UPLOAD_DIR, stored), buf);
+    fs.writeFileSync(path.join(UPLOAD_DIR, stored), seal(buf));
     try {
       const { lastInsertRowid } = db.prepare(`INSERT INTO guest_files(guest_id, reservation_id, stay_id, name, mime, size, stored, created_at, created_by, doc_type, doc_note)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(guestId, reservationId, stayId, name, kind.mime, buf.length, stored, nowStamp(), who(user), docType, docNote);
@@ -110,7 +158,7 @@ export function registerFileRoutes({ route, forbidden, who }) {
     const f = db.prepare('SELECT * FROM guest_files WHERE id = ?').get(int(params.id, 'id'));
     if (!f) throw new HttpError(404, 'Fayl tapılmadı');
     let data;
-    try { data = fs.readFileSync(path.join(UPLOAD_DIR, f.stored)); } catch { throw new HttpError(404, 'Fayl diskdə tapılmadı'); }
+    try { data = readUpload(f.stored); } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(404, 'Fayl diskdə tapılmadı'); }
     return new RawFile({ mime: f.mime, name: f.name, data });
   });
 

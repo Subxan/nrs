@@ -24,6 +24,9 @@ import { startIcons, icon } from './icons.js';
 import { dashboardPage } from './views/dashboard.js';
 import { guestsPage } from './views/guests.js';
 import { posPage } from './views/pos.js';
+import { orderPage, sendWaitingOrders } from './views/order.js';
+import { appPage } from './views/mobileApp.js';
+import { openSecondStep } from './views/secondStep.js';
 
 // [path, page, menu item, permission needed ('any', one permission, or several joined with |)]
 const routes = [
@@ -32,6 +35,8 @@ const routes = [
   [/^\/shift$/, shiftPage, '/shift', 'shift|checkinout'],
   [/^\/shift\/(\d+)$/, shiftPage, '/shift', 'shift|checkinout|finance'],
   [/^\/pos$/, posPage, '/pos', 'shift|finance'],
+  [/^\/order$/, orderPage, '/order', 'orders'],
+  [/^\/app$/, appPage, '', 'any'],
   [/^\/map$/, roomMap, '/map', 'any'],
   [/^\/housekeeping$/, housekeepingPage, '/housekeeping', 'housekeeping'],
   [/^\/reservations$/, reservationList, '/reservations', 'reservations.view'],
@@ -126,7 +131,7 @@ async function render({ quick = false, open = false, again = false } = {}) {
   const [re, page, nav, perm] = match;
   if (!allowed(perm)) {
     // e.g. housekeeping staff opening the reception page: go to the page they work on.
-    const home = [['finance', '#/dashboard'], ['shift', '#/shift'], ['reservations.view', '#/'], ['housekeeping', '#/housekeeping'], ['finance', '#/money']].find(([p]) => can(p));
+    const home = [['finance', '#/dashboard'], ['shift', '#/shift'], ['reservations.view', '#/'], ['orders', '#/order'], ['housekeeping', '#/housekeeping'], ['finance', '#/money']].find(([p]) => can(p));
     location.replace(home ? home[1] : '#/map');
     return;
   }
@@ -164,6 +169,7 @@ async function render({ quick = false, open = false, again = false } = {}) {
     if (id === renderId) addHeadTools();
     if (id === renderId && used?.size && !again) bringUpToDate(id, used);
     offlineShown = false;
+    document.body.classList.toggle('on-order', path === '/order');
     document.body.classList.toggle('on-pos', !!view.querySelector('.pos-screen'));
   } catch (e) {
     if (visit) endVisit(visit, true);
@@ -196,14 +202,18 @@ function showLogin(hotelName = settings.hotel_name) {
         <div><h1>${esc(hotelName)}</h1><p class="sub">Davam etmək üçün hesabınıza daxil olun.</p></div>
         <label class="field"><span>İstifadəçi adı</span><input name="username" autocomplete="username" autocapitalize="off" required></label>
         <label class="field"><span>Şifrə</span><input type="password" name="password" autocomplete="current-password" required></label>
+        <label class="field" data-code hidden><span>Telefondakı 6 rəqəmli kod</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></label>
         <div class="form-error" hidden></div>
         <button type="submit" class="btn primary">Daxil ol</button>
       </form>
     </div>`;
   const form = view.querySelector('form');
   form.username.focus();
-  handleForm(form, async ({ username, password }) => {
-    await post('/auth/login', { username, password });
+  handleForm(form, async ({ username, password, code }) => {
+    try { await post('/auth/login', { username, password, ...(code ? { code } : {}) }); } catch (e) {
+      if (e.code === 'need_code') { form.querySelector('[data-code]').hidden = false; form.code.focus(); }
+      throw e;
+    }
     localStorage.removeItem(LOGOUT);
     document.body.classList.remove('logged-out');
     await start();
@@ -234,6 +244,9 @@ async function start() {
   if (can('checkinout') || can('reservations.edit') || can('guests')) setTimeout(() => prepareReader().catch(() => {}), 60000);
   drawBar();
   flush().catch(() => {}); // written without internet before a refresh
+  sendWaitingOrders();
+  document.getElementById('second-step-state').textContent = me.second_step ? 'açıq' : '';
+  session.secondStep = !!me.second_step;
   const left = draftsFor(me.user?.id);
   if (left.length) showAlert('Yarımçıq qalan forma var. Həmin formanı açanda bərpa edə bilərsiniz', left.map((d) => `${d.title} · ${d.label}`), 12000);
 }
@@ -304,6 +317,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') document.querySelectorAll('.menu-wrap .dropdown').forEach((d) => { d.hidden = true; });
 });
 document.getElementById('change-pass').addEventListener('click', changeOwnPassword);
+document.getElementById('second-step').addEventListener('click', openSecondStep);
 document.getElementById('logout').addEventListener('click', async () => {
   const n = waitingCount();
   if (n && !(await confirmDialog(`${n} yazı hələ bazaya düşməyib. Çıxsanız itməyəcək, amma yalnız siz bu kompüterdə yenidən daxil olanda göndəriləcək.`,

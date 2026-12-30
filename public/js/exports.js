@@ -62,7 +62,7 @@ export function shiftSheet({ shift, stays, restaurant = [], other_income = [], r
   if (!list.length) rows.push({ cells: cols.map((_, i) => t(i === 1 ? 'Giriş olmayıb' : '')) });
   const last = rows.length;
   const add = (i) => Math.round(list.reduce((a, c) => a + (typeof c[i].v === 'number' ? c[i].v : 0), 0) * 100);
-  rows.push(totals('Cəmi', W, { 2: { n: add(2) / 100 }, 7: add(7), 8: add(8), 9: add(9), 10: add(10), 11: add(11), 12: add(12) }, first, last), { h: 12 });
+  rows.push(s.income == null ? { h: 4 } : totals('Cəmi', W, { 2: { n: add(2) / 100 }, 7: add(7), 8: add(8), 9: add(9), 10: add(10), 11: add(11), 12: add(12) }, first, last), { h: 12 });
 
   // Below: what was paid in and out on the left, the totals on the right, as on the paper sheet.
   const left = []; // [label, amount, method, who] | { title } | {}
@@ -79,10 +79,10 @@ export function shiftSheet({ shift, stays, restaurant = [], other_income = [], r
   section('Digər gəlir', other_income, (x) => x.description || x.category);
   const hidden = s.expected_cash == null; // blind count: the drawer isn't shown before the shift is closed
   const right = [
-    { title: 'Yekun' }, ['Otaq', s.room], ['Restoran', s.restaurant],
+    { title: 'Yekun' }, ...(s.income == null ? [['Gəlir və xərc', null]] : [['Otaq', s.room], ['Restoran', s.restaurant],
     ...(s.other_income ? [['Digər gəlir', s.other_income]] : []), ...(s.reservations ? [['Rezervasiya ödənişləri', s.reservations]] : []),
-    ['Ümumi gəlir', s.income, true], ['Xərclər', -s.expenses], ['Əmək haqqı', -s.wages], ['Xalis', s.net, true], {},
-    { title: 'Kassa' }, ['Açılışda kassa', s.opening_cash], ['Kassada olmalı', hidden ? null : s.expected_cash, true],
+    ['Ümumi gəlir', s.income, true], ['Xərclər', -s.expenses], ['Əmək haqqı', -s.wages], ['Xalis', s.net, true]]), {},
+    { title: 'Kassa' }, ['Açılışda kassa', s.opening_cash], ...(s.taken_out ? [['Rəhbərə verilib', -s.taken_out]] : []), ...(s.put_in ? [['Kassaya qoyulub', s.put_in]] : []), ['Kassada olmalı', hidden ? null : s.expected_cash, true],
     ...(s.counted_cash != null ? [['Sayılan nağd', s.counted_cash], ['Fərq', s.difference, true]] : []),
     ['POS terminal', s.in_by.card - s.out_by.card], ['Köçürmə (karta)', s.in_by.transfer - s.out_by.transfer],
   ];

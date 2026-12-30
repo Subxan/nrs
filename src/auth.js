@@ -1,7 +1,7 @@
 // Staff accounts: each person logs in with their own username and password.
 // While no account exists the app runs open, which server.js only allows on this computer (127.0.0.1).
 import crypto from 'node:crypto';
-import { db } from './db.js';
+import { db, freshId } from './db.js';
 import { HttpError, str } from './util.js';
 
 db.exec(`
@@ -17,6 +17,13 @@ CREATE TABLE IF NOT EXISTS user_sessions (
   expires_at INTEGER NOT NULL
 );
 DROP TABLE IF EXISTS sessions;
+-- Computers and phones a person has signed in on: they aren't asked for the second step again.
+CREATE TABLE IF NOT EXISTS known_devices (
+  token_hash TEXT    NOT NULL,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  at         INTEGER NOT NULL,
+  PRIMARY KEY (token_hash, user_id)
+);
 CREATE TABLE IF NOT EXISTS user_groups (
   id          INTEGER PRIMARY KEY,
   name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -32,6 +39,7 @@ export const PERMISSIONS = [
   'reservations.edit', // create, change, cancel reservations
   'checkinout',        // check guests in and out (including the payment at check-out), 12-hour stays
   'shift',             // the shift sheet: open/close the shift, restaurant sales, daily expenses and wages
+  'orders',            // a waiter's phone: takes orders to a table or room, sees no money of the drawer
   'folio',             // charges, payments and refunds on a guest's bill
   'housekeeping',      // mark rooms clean / dirty / out of order
   'finance',           // money page: reports, other income, expenses
@@ -47,6 +55,7 @@ const DEFAULT_GROUPS = [
   ['Menecer', PERMISSIONS.filter((p) => p !== 'settings'), 0],
   ['Resepşn', ['reservations.view', 'reservations.edit', 'checkinout', 'shift', 'folio', 'housekeeping'], 0],
   ['Təmizlik xidməti', ['housekeeping'], 0],
+  ['Ofisiant', ['orders'], 0],
   ['Mühasib', ['reservations.view', 'finance'], 0],
 ];
 
@@ -79,6 +88,17 @@ if (!db.prepare("SELECT 1 FROM settings WHERE key = 'perm_guests'").get()) {
   }
   db.prepare("INSERT INTO settings(key, value) VALUES ('perm_guests', '1')").run();
 }
+// Databases made before waiters took orders on the phone: they get a group of their own once.
+if (!db.prepare("SELECT 1 FROM settings WHERE key = 'group_waiter'").get()) {
+  const has = db.prepare('SELECT name FROM user_groups').all().some((g) => /^of[a-z]{0,6}ant/.test(g.name.toLocaleLowerCase('az').replace(/ı/g, 'i')));
+  if (!has) db.prepare("INSERT INTO user_groups(name, permissions, is_admin) VALUES ('Ofisiant', '[\"orders\"]', 0)").run();
+  db.prepare("INSERT INTO settings(key, value) VALUES ('group_waiter', '1')").run();
+}
+for (const [table, col, def] of [['users', 'totp_secret', "TEXT NOT NULL DEFAULT ''"], ['users', 'totp_step', 'INTEGER NOT NULL DEFAULT 0'], ['users', 'totp_on', 'INTEGER NOT NULL DEFAULT 0'],
+  ['user_sessions', 'seen_at', 'INTEGER NOT NULL DEFAULT 0']]) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+}
+db.prepare('UPDATE user_sessions SET seen_at = ? WHERE seen_at = 0').run(Date.now());
 const adminGroupId = () => db.prepare('SELECT id FROM user_groups WHERE is_admin = 1 ORDER BY id LIMIT 1').get().id;
 // Accounts made before groups existed (and any left without one) become administrators.
 db.prepare('UPDATE users SET group_id = ? WHERE group_id IS NULL OR group_id NOT IN (SELECT id FROM user_groups)')
@@ -151,6 +171,7 @@ export function can(user, perm) {
 }
 
 const SESSION_DAYS = 30;
+const IDLE_DAYS = 7; // somebody who sees the money or manages accounts signs in again after a week away
 const MIN_PASSWORD = 8;
 const tokenHash = (t) => crypto.createHash('sha256').update(t).digest('hex');
 // SQLite's NOCASE only folds A–Z; names like "Şəhla" / "ŞƏHLA" or group "Növbə" / "NÖVBƏ" are compared here.
@@ -203,7 +224,7 @@ export function createUser(username, password, groupId = null) {
   const group = userCount() === 0 || groupId == null ? adminGroupId() : groupById(groupId).id;
   if (findUser(name)) throw new HttpError(409, `"${name}" adlı istifadəçi artıq var`);
   try {
-    const { lastInsertRowid } = db.prepare('INSERT INTO users(username, password_hash, group_id) VALUES (?, ?, ?)').run(name, hash, group);
+    const { lastInsertRowid } = db.prepare('INSERT INTO users(id, username, password_hash, group_id) VALUES (?, ?, ?, ?)').run(freshId('users'), name, hash, group);
     return userById(lastInsertRowid);
   } catch (e) {
     if (String(e.message).includes('UNIQUE')) throw new HttpError(409, `"${name}" adlı istifadəçi artıq var`);
@@ -222,12 +243,15 @@ export function createInitialUsers(env = process.env) {
   return names.map((n) => createUser(n, env.INITIAL_PASSWORD).username);
 }
 
-/** Changing a password signs that person out everywhere. */
-export function setPassword(userId, password) {
+/** Changing a password signs that person out everywhere. One set by an administrator turns the second step off too
+ *  (a lost phone); `own`: the person changed it themselves. */
+export function setPassword(userId, password, own = false) {
   const hash = hashPassword(validPassword(password));
   const { changes } = db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, userId);
   if (!changes) throw new HttpError(404, 'İstifadəçi tapılmadı');
   db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
+  db.prepare('DELETE FROM known_devices WHERE user_id = ?').run(userId);
+  if (!own) db.prepare("UPDATE users SET totp_on = 0, totp_secret = '' WHERE id = ?").run(userId);
 }
 
 /** Nobody can change their own group, so there is always at least one administrator left. */
@@ -243,7 +267,7 @@ export function setUserGroup(userId, groupId, currentUserId) {
 export function changeOwnPassword(user, current, password) {
   const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id);
   if (!row || !verifyPassword(current, row.password_hash)) throw new HttpError(400, 'Hazırkı şifrə yanlışdır', 'bad_password');
-  setPassword(user.id, password);
+  setPassword(user.id, password, true);
 }
 
 export function deleteUser(userId, currentUserId) {
@@ -270,8 +294,8 @@ export function checkLogin(username, password) {
 export function createSession(userId) {
   const token = crypto.randomBytes(32).toString('base64url');
   db.prepare('DELETE FROM user_sessions WHERE expires_at < ?').run(Date.now());
-  db.prepare('INSERT INTO user_sessions(token_hash, user_id, expires_at) VALUES (?, ?, ?)')
-    .run(tokenHash(token), userId, Date.now() + SESSION_DAYS * 86400000);
+  db.prepare('INSERT INTO user_sessions(token_hash, user_id, expires_at, seen_at) VALUES (?, ?, ?, ?)')
+    .run(tokenHash(token), userId, Date.now() + SESSION_DAYS * 86400000, Date.now());
   return token;
 }
 
@@ -279,11 +303,18 @@ export function createSession(userId) {
 export function currentUser(req) {
   const token = readCookie(req, 'sid');
   if (!token) return null;
-  const u = db.prepare(`SELECT u.id, u.username, g.id AS group_id, g.name AS group_name, g.is_admin, g.permissions
+  const u = db.prepare(`SELECT u.id, u.username, g.id AS group_id, g.name AS group_name, g.is_admin, g.permissions, s.seen_at
                         FROM user_sessions s JOIN users u ON u.id = s.user_id JOIN user_groups g ON g.id = u.group_id
                         WHERE s.token_hash = ? AND s.expires_at > ?`).get(tokenHash(token), Date.now());
   if (!u) return null;
-  return withGroup(u);
+  const user = withGroup(u);
+  const idle = Date.now() - u.seen_at;
+  if (idle > IDLE_DAYS * 86400000 && (user.is_admin || user.permissions.includes('finance'))) {
+    db.prepare('DELETE FROM user_sessions WHERE token_hash = ?').run(tokenHash(token));
+    return null;
+  }
+  if (idle > 3600000) db.prepare('UPDATE user_sessions SET seen_at = ? WHERE token_hash = ?').run(Date.now(), tokenHash(token));
+  return user;
 }
 
 function withGroup(u) {
@@ -315,6 +346,57 @@ export function readCookie(req, name) {
     if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
   }
   return null;
+}
+
+// ---- the second step: a code from an authenticator app on the person's phone (TOTP, RFC 6238), asked on a new device.
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const base32 = (buf) => { let bits = ''; for (const b of buf) bits += b.toString(2).padStart(8, '0'); return bits.match(/.{1,5}/g).map((x) => B32[parseInt(x.padEnd(5, '0'), 2)]).join(''); };
+const unbase32 = (s) => { const bits = [...s].map((c) => B32.indexOf(c).toString(2).padStart(5, '0')).join(''); return Buffer.from(bits.match(/.{8}/g).map((x) => parseInt(x, 2))); };
+export function codeAt(secret, step) {
+  const n = Buffer.alloc(8); n.writeBigUInt64BE(BigInt(step));
+  const h = crypto.createHmac('sha1', unbase32(secret)).update(n).digest();
+  return String((h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
+const stepOf = (id) => db.prepare('SELECT totp_secret AS secret, totp_step AS last, totp_on AS live FROM users WHERE id = ?').get(id);
+export const secondStepOn = (userId) => !!stepOf(userId)?.live;
+/** The code of now, half a minute before or after; each is taken once. */
+export function checkCode(userId, code) {
+  const { secret, last } = stepOf(userId);
+  const now = Math.floor(Date.now() / 30000);
+  const given = Buffer.from(String(code ?? '').replace(/\D/g, '').padEnd(6, 'x').slice(0, 6));
+  const step = secret && [now, now - 1, now + 1].find((s) => s > last && crypto.timingSafeEqual(Buffer.from(codeAt(secret, s)), given));
+  if (!step) return false;
+  db.prepare('UPDATE users SET totp_step = ? WHERE id = ?').run(step, userId);
+  return true;
+}
+export function startSecondStep(user, hotel) {
+  if (secondStepOn(user.id)) throw new HttpError(400, 'İkinci addım artıq açıqdır');
+  const secret = base32(crypto.randomBytes(20));
+  db.prepare('UPDATE users SET totp_secret = ?, totp_step = 0 WHERE id = ?').run(secret, user.id);
+  return { secret, uri: `otpauth://totp/${encodeURIComponent(`${hotel}:${user.username}`)}?secret=${secret}&issuer=${encodeURIComponent(hotel)}` };
+}
+export function turnOnSecondStep(user, code) {
+  if (!checkCode(user.id, code)) throw new HttpError(400, 'Kod düz gəlmir. Telefonun saatı düzgün olmalıdır.', 'bad_code');
+  db.prepare('UPDATE users SET totp_on = 1 WHERE id = ?').run(user.id);
+}
+export function turnOffSecondStep(user, password) {
+  if (!verifyPassword(password, db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id).password_hash)) throw new HttpError(400, 'Şifrə yanlışdır', 'bad_password');
+  db.prepare("UPDATE users SET totp_on = 0, totp_secret = '' WHERE id = ?").run(user.id);
+}
+
+// ---- devices a person has signed in on
+/** The key this device's own wrong tries are counted under, when it is one of this person's; otherwise null. */
+export function knownDevice(req, username) {
+  const token = readCookie(req, 'dev');
+  const user = token && findUser(username);
+  return user && db.prepare('SELECT 1 FROM known_devices WHERE token_hash = ? AND user_id = ?').get(tokenHash(token), user.id) ? `dev:${tokenHash(token)}:${user.id}` : null;
+}
+/** Two people on one computer share its token: each is known on it separately. */
+export function deviceCookie(req, userId) {
+  const token = readCookie(req, 'dev') || crypto.randomBytes(32).toString('base64url');
+  db.prepare('INSERT OR REPLACE INTO known_devices(token_hash, user_id, at) VALUES (?, ?, ?)').run(tokenHash(token), userId, Date.now());
+  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  return `dev=${token}; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=${400 * 86400}${secure}`;
 }
 
 // ---- brute-force protection: 10 failed logins per address, or 20 per username from anywhere,

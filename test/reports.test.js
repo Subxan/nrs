@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const PORT = 3991;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-reports-'));
@@ -87,7 +88,12 @@ test('changes to price and dates are recorded with who and when', async () => {
 test('a guest leaving later than planned is warned about the next booking', async () => {
   const a = await book('106', -3, -1);
   const b = await book('106', -1, 1);
-  assert.equal((await post(`/reservations/${a.id}/checkin`)).status, 200);
+  const late = await post(`/reservations/${a.id}/checkin`);
+  assert.deepEqual([late.status, late.data.code], [400, 'booking_past'], 'nobody checks in on a booking that is over');
+  // The guest came in time and is still here.
+  const db = new DatabaseSync(path.join(dir, 'reports.db'));
+  db.prepare("UPDATE reservations SET status = 'checked_in' WHERE id = ?").run(a.id);
+  db.close();
   const preview = (await get(`/reservations/${a.id}/checkout`)).data;
   assert.deepEqual(preview.clashes.map((c) => c.id), [b.id]);
   const out = await post(`/reservations/${a.id}/checkout`, { force: true });

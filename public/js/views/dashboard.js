@@ -79,7 +79,7 @@ export async function dashboardPage(el, ctx) {
             <li class="lvl-${a.level}">
               <span class="a-ico">${icon(ALERT_ICON[a.kind] || 'info')}</span>
               ${a.href ? `<a href="${a.href}">${esc(a.text)}</a>` : `<span>${esc(a.text)}</span>`}
-              ${a.amount != null ? `<strong class="num">${a.kind === 'debt' ? `<span class="neg">${money(a.amount)}</span>` : signed(a.amount)}</strong>` : ''}
+              ${a.amount != null ? `<strong class="num">${a.kind === 'debt' || a.kind === 'left_debt' ? `<span class="neg">${money(a.amount)}</span>` : signed(a.amount)}</strong>` : ''}
             </li>`).join('')}</ul>`
           : `<p class="empty-line">${icon('check')} Hər şey qaydasındadır.</p>`}
         </section>

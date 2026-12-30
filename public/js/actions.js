@@ -3,7 +3,7 @@ import { get, post, put } from './api.js';
 import {
   esc, money, toCents, fromCents, today, addDays, nightsBetween, isDate, nightsText, fmtDate,
   openModal, confirmDialog, confirmDetails, handleForm, toast, options,
-  METHODS, TX_LABEL, CHARGE_CATEGORIES, EXPENSE_CATEGORIES, INCOME_CATEGORIES, can, moneyInput, SOURCES, settings,
+  SHIFT_METHODS, TX_LABEL, CHARGE_CATEGORIES, EXPENSE_CATEGORIES, INCOME_CATEGORIES, can, moneyInput, SOURCES, settings,
 } from './ui.js';
 
 import { attachGuestPicker, confirmBlacklisted } from './guestPicker.js';
@@ -56,7 +56,7 @@ export function openReservationForm({ reservation = null, room_id = null, check_
         <div class="grid-2">
           ${editing || !can('folio') ? '' : `
             <label class="field"><span>Alınan beh (istəyə görə)</span>${moneyInput('deposit', '', 'placeholder="0,00"')}</label>
-            <label class="field"><span>Beh ödəmə üsulu</span><select name="deposit_method" disabled>${options(METHODS, 'cash')}</select></label>`}
+            <label class="field"><span>Beh ödəmə üsulu</span><select name="deposit_method" disabled>${options(SHIFT_METHODS, 'cash')}</select></label>`}
           <label class="field span-2"><span>Qeydlər</span><textarea name="notes" rows="2">${esc(r.notes)}</textarea></label>
           ${fileField()}
         </div>
@@ -170,12 +170,12 @@ export function openReservationForm({ reservation = null, room_id = null, check_
         }
         if (!editing) Object.assign(payload, { deposit, deposit_method: f.deposit_method?.value });
         let saved;
-        try {
-          saved = editing ? await put(`/reservations/${r.id}`, payload) : await post('/reservations', payload);
-        } catch (e) {
-          if (!(await confirmBlacklisted(e))) return false;
-          const forced = { ...payload, force_blacklist: true };
-          saved = editing ? await put(`/reservations/${r.id}`, forced) : await post('/reservations', forced);
+        while (!saved) {
+          try { saved = editing ? await put(`/reservations/${r.id}`, payload) : await post('/reservations', payload); } catch (e) {
+            const answer = e.code === 'like_blacklisted' ? 'not_same_person' : 'force_blacklist';
+            if (payload[answer] || !(await confirmBlacklisted(e))) { if (payload[answer]) throw e; return false; }
+            payload[answer] = true;
+          }
         }
         await docs.upload(saved.guest_id, { reservation_id: saved.id });
         close();
@@ -304,7 +304,7 @@ export async function openCheckout(r) {
         ${p.balance > 0 ? `
           <div class="grid-2">
             <label class="field"><span>İndi alınan ödəniş</span>${moneyInput('amount', fromCents(p.balance))}</label>
-            <label class="field"><span>Ödəmə üsulu</span><select name="method">${options(METHODS, 'cash')}</select></label>
+            <label class="field"><span>Ödəmə üsulu</span><select name="method">${options(SHIFT_METHODS, 'cash')}</select></label>
           </div>` : ''}
         ${p.balance < 0 ? '<p class="hint">Qonaq artıq ödəyib. Çıxışdan sonra rezervasiya səhifəsində geri qaytarmanı qeyd edin.</p>' : ''}
         <div class="form-error" hidden></div>
@@ -371,7 +371,7 @@ export function openFolioEntry(r, type) {
         <div class="grid-2">
           ${type === 'charge'
             ? `<label class="field"><span>Kateqoriya</span><select name="category">${options(CHARGE_CATEGORIES)}</select></label>`
-            : `<label class="field"><span>Ödəmə üsulu</span><select name="method">${options(METHODS, 'cash')}</select></label>`}
+            : `<label class="field"><span>Ödəmə üsulu</span><select name="method">${options(SHIFT_METHODS, 'cash')}</select></label>`}
           <label class="field"><span>Məbləğ</span>${moneyInput('amount', suggested, 'autofocus')}</label>
           <label class="field span-2"><span>Təsvir</span><input name="description" placeholder="${type === 'charge' ? 'məs. 2 × şam yeməyi' : 'istəyə görə'}"></label>
           <label class="field"><span>Tarix</span><input type="date" name="date" value="${today()}"></label>
@@ -430,7 +430,7 @@ export function openReservationExtend(r) {
         <label class="field"><span>Əlavə məbləğ</span>${moneyInput('price', '')}</label>
         <div class="grid-2">
           <label class="field"><span>İndi alınan ödəniş (istəyə görə)</span>${moneyInput('amount', '')}</label>
-          <label class="field"><span>Ödəmə üsulu</span><select name="method">${options(METHODS, 'cash')}</select></label>
+          <label class="field"><span>Ödəmə üsulu</span><select name="method">${options(SHIFT_METHODS, 'cash')}</select></label>
         </div>
         <div class="form-error" hidden></div>
         <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Uzat</button></footer>
@@ -492,16 +492,16 @@ export function openReservationExtend(r) {
         const paid = String(v.amount ?? '').trim() ? toCents(v.amount) : 0;
         if (Number.isNaN(paid)) throw new Error('Ödəniş məbləğini düzgün yazın');
         let msg;
+        const payment = paid > 0 ? { amount: paid, method: v.method } : undefined; // in the same request: both are written or neither
         if (mode === 'hours') {
           if (!(hours >= 1)) throw new Error('Neçə saat uzadılacağını seçin');
-          const res = await post(`/reservations/${r.id}/extend-hours`, { hours, price });
+          const res = await post(`/reservations/${r.id}/extend-hours`, { hours, price, payment });
           msg = `${hours} saat uzadıldı — çıxış ${fmtDate(res.late_until.slice(0, 10))} ${res.late_until.slice(11)}`;
         } else {
           if (!to) throw new Error('Neçə gecə uzadılacağını seçin');
-          await put(`/reservations/${r.id}`, { check_out: to });
+          await put(`/reservations/${r.id}`, { check_out: to, payment });
           msg = `Uzadıldı — çıxış ${fmtDate(to)}`;
         }
-        if (paid > 0) await post('/transactions', { type: 'payment', amount: paid, method: v.method, reservation_id: r.id, description: 'Uzatma' });
         close();
         toast(msg);
         changed();
@@ -520,9 +520,11 @@ export function openCashEntry(type) {
           <label class="field"><span>Kateqoriya</span><select name="category">${options(cats)}</select></label>
           <label class="field"><span>Məbləğ</span>${moneyInput('amount', '', 'autofocus')}</label>
           <label class="field span-2"><span>Təsvir</span><input name="description" placeholder="${type === 'expense' ? 'məs. Noyabr ayı elektrik' : 'məs. Restoran satışı'}"></label>
-          <label class="field"><span>${type === 'expense' ? 'Ödəmə üsulu' : 'Alınma üsulu'}</span><select name="method">${options(METHODS, 'cash')}</select></label>
-          <label class="field"><span>Tarix</span><input type="date" name="date" value="${today()}"></label>
+          <label class="field"><span>${type === 'expense' ? 'Ödəmə üsulu' : 'Alınma üsulu'}</span><select name="method">${options(SHIFT_METHODS, 'cash')}</select></label>
+          <label class="field"><span>Tarix</span><input type="date" name="date" value="${today()}" max="${today()}"></label>
         </div>
+        <label class="check"><input type="checkbox" name="from_drawer"><span>${type === 'expense' ? 'Pul resepşnin kassasından götürülüb' : 'Pul resepşnin kassasına qoyulub'}
+          <em>İşarə qoymasanız, açıq növbənin kassasına toxunmur</em></span></label>
         <div class="form-error" hidden></div>
         <footer class="modal-foot">
           <button type="button" class="btn" data-close>İmtina</button>
@@ -530,10 +532,12 @@ export function openCashEntry(type) {
         </footer>
       </form>`,
     onMount(el, close) {
-      handleForm(el.querySelector('form'), async (v) => {
+      const f = el.querySelector('form');
+      f.date.addEventListener('change', () => { f.from_drawer.disabled = f.date.value !== today(); if (f.from_drawer.disabled) f.from_drawer.checked = false; });
+      handleForm(f, async (v) => {
         const amount = toCents(v.amount);
         if (!(amount > 0)) throw new Error('Sıfırdan böyük məbləğ daxil edin');
-        await post('/transactions', { ...v, amount, type });
+        await post('/transactions', { ...v, amount, type, from_drawer: f.from_drawer.checked });
         close();
         toast(`${type === 'expense' ? 'Xərc' : 'Gəlir'}: ${money(amount)} qeyd edildi`);
         changed();

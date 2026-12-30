@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { db, DATA_DIR, getSettings, setSetting } from './db.js';
-import { UPLOAD_DIR } from './files.js';
+import { uploadSource } from './files.js';
 import { HttpError, nowStamp } from './util.js';
 
 const TMP = 'backup-tmp-';
@@ -95,6 +95,35 @@ Bu faylda qonaqların şəxsi məlumatı var. Onu heç kimə göndərməyin, eti
 
 const uploads = () => db.prepare('SELECT stored, size FROM guest_files ORDER BY id').all();
 
+/** A clean copy at one moment, while the app keeps working. Sign-ins and saved answers don't belong in it. */
+function copyTo(file) {
+  db.prepare('VACUUM INTO ?').run(file);
+  const c = new DatabaseSync(file);
+  try { c.exec('PRAGMA journal_mode = DELETE; DELETE FROM user_sessions; DELETE FROM known_devices; DELETE FROM request_keys; DELETE FROM phone_links; VACUUM;'); } finally { c.close(); }
+}
+
+// ---- every day by itself: the database (not the photos) into backups/ next to it, the last KEEP days. It is on the
+// same disk: it helps when something is spoiled or deleted, not when the disk is lost. For that: "Bazanı yüklə".
+const DAILY = path.join(DATA_DIR, 'backups');
+const KEEP = 14;
+const dailyName = /^hotel-\d{4}-\d{2}-\d{2}\.db$/;
+export const dailyCopies = () => { try { return fs.readdirSync(DAILY).filter((f) => dailyName.test(f)).sort().reverse(); } catch { return []; } };
+export function dailyBackup(day) {
+  const file = path.join(DAILY, `hotel-${day}.db`);
+  if (fs.existsSync(file)) return;
+  fs.mkdirSync(DAILY, { recursive: true });
+  const part = `${file}.part`;
+  fs.rmSync(part, { force: true });
+  copyTo(part);
+  fs.renameSync(part, file);
+  for (const old of dailyCopies().slice(KEEP)) fs.rmSync(path.join(DAILY, old), { force: true });
+}
+/** Days since the whole backup was last downloaded; null: never. */
+export function daysSinceDownload() {
+  const at = getSettings().backup_at;
+  return at ? Math.floor((Date.now() - new Date(at.replace(' ', 'T'))) / 86400000) : null;
+}
+
 let running = false;
 export function registerBackupRoutes({ route, who }) {
   route('GET', '/api/backup/info', 'admin', () => {
@@ -103,7 +132,13 @@ export function registerBackupRoutes({ route, who }) {
     const { page_size: page } = db.prepare('PRAGMA page_size').get();
     const s = getSettings();
     return { db_bytes: pages * page, files: files.length, files_bytes: files.reduce((a, f) => a + f.size, 0),
-      last_at: s.backup_at || null, last_by: s.backup_by || '' };
+      last_at: s.backup_at || null, last_by: s.backup_by || '',
+      daily: dailyCopies().map((f) => ({ day: f.slice(6, 16), bytes: fs.statSync(path.join(DAILY, f)).size })) };
+  });
+  route('GET', '/api/backup/daily/:day', 'admin', ({ params }) => {
+    const name = `hotel-${params.day}.db`;
+    if (!dailyName.test(name) || !dailyCopies().includes(name)) throw new HttpError(404, 'Bu günün nüsxəsi yoxdur');
+    return new Download({ name, mime: 'application/octet-stream', pieces: fs.createReadStream(path.join(DAILY, name)) });
   });
 
   route('GET', '/api/backup', 'admin', ({ user }) => {
@@ -119,14 +154,11 @@ export function registerBackupRoutes({ route, who }) {
       running = true;
       try {
         removeTmp();
-        // A clean copy at one moment, while the app keeps working. Sign-ins and saved answers don't belong in it.
-        db.prepare('VACUUM INTO ?').run(copy);
-        const c = new DatabaseSync(copy);
-        try { c.exec('PRAGMA journal_mode = DELETE; DELETE FROM user_sessions; DELETE FROM request_keys; DELETE FROM phone_links; VACUUM;'); } finally { c.close(); }
+        copyTo(copy);
         yield* zip([
           { name: 'OXU.txt', data: Buffer.from(README) },
           { name: 'hotel.db', path: copy },
-          ...files.map((f) => ({ name: `uploads/${f.stored}`, path: path.join(UPLOAD_DIR, f.stored) })),
+          ...files.map((f) => ({ name: `uploads/${f.stored}`, ...uploadSource(f.stored) })),
         ]);
         setSetting('backup_at', at);
         setSetting('backup_by', who(user));

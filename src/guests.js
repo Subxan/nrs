@@ -8,7 +8,7 @@
 // Who did what: reservations keep created_by, checked_in_by (+ the shift), checked_out_by, status_by;
 // 12-hour stays keep created_by (already) and ended_by.
 import { db, tx } from './db.js';
-import { HttpError, nowStamp, str, int, foldText, limited, phoneNo, finNo } from './util.js';
+import { HttpError, nowStamp, str, int, foldText, limited, phoneNo, finNo, isLate } from './util.js';
 import { can } from './auth.js';
 import { filesOfGuest } from './files.js';
 
@@ -77,6 +77,17 @@ export const guestByFin = (fin) => (fin && db.prepare(`SELECT * FROM guests WHER
 /** Reception corrected the FİN of this guest. */
 export const setFin = (id, fin) => db.prepare('UPDATE guests SET fin = ? WHERE id = ? AND blacklisted = 0').run(fin, id);
 
+const words = (n) => foldText(n).split(' ').filter((w) => w.length > 1);
+const near = (a, b) => { // one letter written differently, in a word long enough for that to be a slip
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) < 4 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i);
+};
+/** Can these be one person's name? "Elvin" and "Elvin Əliyev" can, "Aydın" and "Vüqar" can't. */
+export const sameMan = (a, b) => { const x = words(a); const y = words(b); return !x.length || !y.length || x.some((p) => y.some((q) => near(p, q))); };
+
 function findGuest({ phone, id_document, name, fin }) {
   const byFin = guestByFin(fin);
   if (byFin) return byFin;
@@ -87,7 +98,9 @@ function findGuest({ phone, id_document, name, fin }) {
   }
   const pk = phoneKey(phone);
   if (pk.length >= 7) {
-    const g = db.prepare('SELECT * FROM guests WHERE phone_key = ? ORDER BY id LIMIT 1').get(pk);
+    // A family or an office has one number: the guest is the one whose name fits. A blacklisted
+    // guest's number stops reception under any name; the manager decides.
+    const g = db.prepare('SELECT * FROM guests WHERE phone_key = ? ORDER BY id').all(pk).find((x) => x.blacklisted || sameMan(x.name, name));
     if (g) return g;
   }
   if (dk.length < 5 && pk.length < 7 && nameKey(name)) {
@@ -177,6 +190,22 @@ export function assertNotBlacklisted(guestId, user, force = false) {
   throw new HttpError(409, `${g.name} qara siyahıdadır.${why} Yerləşdirmək üçün rəhbərin icazəsi lazımdır.`, 'blacklisted');
 }
 
+/**
+ * A guest written as new who may be somebody on the blacklist with another number: the same full name.
+ * Reception is asked once; answering "başqa adamdır" goes on.
+ */
+export function assertNotAlike(guestId, user, answered = false) {
+  if (answered || isLate()) return;
+  const g = db.prepare('SELECT id, name, blacklisted FROM guests WHERE id = ?').get(guestId);
+  if (!g || g.blacklisted || db.prepare(`SELECT ${VISITS} AS n FROM guests g WHERE g.id = ?`).get(g.id).n > 0) return;
+  const key = (n) => words(n).sort().join(' ');
+  const mine = key(g.name);
+  const like = mine.includes(' ') && db.prepare('SELECT id, name, blacklist_reason FROM guests WHERE blacklisted = 1 AND id != ?').all(g.id)
+    .find((b) => key(b.name) === mine);
+  if (!like) return;
+  throw new HttpError(409, `Qara siyahıda oxşar qonaq var: ${like.name}${like.blacklist_reason ? ` (${like.blacklist_reason})` : ''}.`, 'like_blacklisted');
+}
+
 // ---- once: guests from the stays and reservations recorded so far
 function importExisting() {
   if (db.prepare("SELECT 1 FROM settings WHERE key = 'guests_v1'").get()) return;
@@ -226,8 +255,12 @@ const guestInput = (b, ex) => {
   };
 };
 
+const bookedDebt = (guestId) => db.prepare(`SELECT COALESCE(SUM(CASE t.type WHEN 'payment' THEN -t.amount ELSE t.amount END), 0) AS n
+  FROM transactions t JOIN reservations r ON r.id = t.reservation_id
+  WHERE r.guest_id = ? AND r.status = 'checked_out' AND t.voided = 0 AND t.type IN ('charge','payment','refund')
+  GROUP BY r.id HAVING n > 0`).all(guestId).reduce((a, r) => a + r.n, 0);
 const MAX_LIST = 2000;
-export function registerGuestRoutes({ route, forbidden, who }) {
+export function registerGuestRoutes({ route, forbidden, who, stayDebts }) {
   // Reception's search while filling in a stay or reservation: at least 2 characters, at most 8 guests.
   route('GET', '/api/guests/lookup', 'any', ({ query, user }) => {
     if (!can(user, 'checkinout') && !can(user, 'reservations.edit')) throw forbidden();
@@ -245,8 +278,8 @@ export function registerGuestRoutes({ route, forbidden, who }) {
         ORDER BY blacklisted DESC, regular DESC, instr(name_key, ?) = 1 DESC, id DESC LIMIT 60) g
       ORDER BY g.blacklisted DESC, g.regular DESC, visits DESC, last_visit DESC LIMIT 8`)
       .all(name, name, pk, `%${pk}%`, dk, `%${dk}%`, dk, `%${dk}%`, name)
-      // older callers read guest_name
-      .map((g) => ({ ...g, guest_name: g.name }));
+      // older callers read guest_name; due: what they left without paying
+      .map((g) => ({ ...g, guest_name: g.name, due: stayDebts(g.id).reduce((a, s) => a + s.due, 0) + bookedDebt(g.id) }));
   });
 
   // The guest list: administrator / manager.
@@ -287,6 +320,7 @@ export function registerGuestRoutes({ route, forbidden, who }) {
           WHERE t.reservation_id = r.id AND t.voided = 0 AND t.type IN ('payment','refund')) AS paid
       FROM reservations r JOIN rooms rm ON rm.id = r.room_id WHERE r.guest_id = ? ORDER BY r.check_in DESC`).all(g.id);
     g.files = filesOfGuest(g.id);
+    g.due = stayDebts(g.id).reduce((a, s) => a + s.due, 0) + bookedDebt(g.id);
     return g;
   });
 

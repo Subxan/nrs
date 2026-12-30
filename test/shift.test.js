@@ -131,7 +131,7 @@ test('a full shift: stays, restaurant, expenses, wages, and the cash count', asy
   assert.equal(det.room_paid, 3000);
   assert.ok(det.transactions.every((t) => /^rena$/i.test(t.created_by)), JSON.stringify(det.transactions.map((t) => t.created_by)));
   assert.equal(s.room, 3000 + 3000 + 4000);
-  assert.deepEqual(s.room_by, { cash: 5000, card: 5000, transfer: 0 });
+  assert.deepEqual(s.room_by, { cash: 5000, card: 5000, transfer: 0, other: 0 });
   assert.equal(s.restaurant, 1700);
   assert.equal(s.income, 11700);
   assert.equal(s.expenses, 600);
@@ -190,7 +190,7 @@ test('extending, voiding and closed shifts', async () => {
   // Reception cannot void a stay from a closed shift; an administrator can.
   assert.equal((await rena.post(`/stays/${kamran.id}/void`)).status, 403);
   assert.equal((await admin.post(`/stays/${kamran.id}/void`)).status, 200);
-  const after = (await rena.get('/shift/current')).data;
+  const after = (await admin.get('/shift/current')).data;
   assert.equal(after.summary.room, 0, 'its payments are voided too');
   assert.equal((await rena.get('/map')).data.rooms.find((r) => r.id === rooms[1].id).state, 'available');
 });

@@ -60,6 +60,7 @@ export async function shiftReportPage(el, ctx) {
         <div class="stat warn"><span>Xərc + Ə/H</span><strong class="money">${money(t.expenses + t.wages)}</strong><em>xərc ${money(t.expenses)} · Ə/H ${money(t.wages)}</em></div>
         <div class="stat ${t.net < 0 ? 'bad' : ''}"><span>Xalis</span><strong class="money">${money(t.net)}</strong><em>nağd ${money(t.cash_in)} · POS ${money(t.card_in)}</em></div>
         <div class="stat ${t.difference < 0 ? 'bad' : ''}"><span>Kassa fərqi</span><strong class="money">${money(t.difference)}</strong><em>kəsir ${money(t.shortage)} · artıq ${money(t.surplus)}</em></div>
+        ${t.taken_out ? `<div class="stat"><span>Rəhbərə verilib</span><strong class="money">${money(t.taken_out)}</strong><em>kassadan götürülən nağd</em></div>` : ''}
       </section>
 
       <section class="card">
@@ -82,13 +83,21 @@ export async function shiftReportPage(el, ctx) {
               <td class="num">${r.handover_diff == null ? '—' : diff(r.handover_diff)}</td>
               <td class="num">${money(r.expected_cash)}</td>
               <td class="num">${r.counted_cash == null ? '—' : money(r.counted_cash)}</td>
-              <td class="num">${diff(r.difference)}</td>
+              <td class="num">${diff(r.difference)}${r.later_change ? ` <span title="Bağlanandan sonra yazılar ${money(r.later_change)} dəyişib">*</span>` : ''}</td>
             </tr>`).join('')}</tbody>
           <tfoot><tr class="total"><td colspan="4">Cəmi</td><td class="num">${t.stays}</td><td class="num">${money(t.room)}</td><td class="num">${money(t.restaurant)}</td>
             <td class="num">${money(t.income)}</td><td class="num">${money(t.expenses + t.wages)}</td><td class="num">${money(t.net)}</td><td></td><td></td><td></td>
             <td class="num">${diff(t.difference)}</td></tr></tfoot>
         </table></div>` : empty('Bu dövrdə növbə olmayıb')}
       </section>
+
+      ${data.low_prices?.length ? `
+      <section class="card">
+        <header class="card-head"><h2>Tarifdən aşağı satılan otaqlar</h2><span class="count">${data.low_prices.length}</span><span class="spacer"></span><strong>${money(data.low_prices.reduce((a, x) => a + x.full_price - x.price, 0))}</strong></header>
+        <div class="table-wrap"><table data-page class="table compact"><thead><tr><th>Vaxt</th><th>Otaq</th><th>Qonaq</th><th>Yazan</th><th class="num">Tarif</th><th class="num">Satılıb</th><th class="num">Güzəşt</th></tr></thead>
+          <tbody>${data.low_prices.map((x) => `<tr data-href="#/shift/${x.shift_id}"><td class="nowrap">${fmtStamp(x.started_at)}</td><td>${esc(x.room_number)}</td><td>${esc(x.guest_name)}</td><td>${esc(personName(x.created_by) || '—')}</td>
+            <td class="num">${money(x.full_price)}</td><td class="num">${money(x.price)}</td><td class="num neg">${money(x.full_price - x.price)}</td></tr>`).join('')}</tbody></table></div>
+      </section>` : ''}
 
       ${people.length ? `
       <section class="card">

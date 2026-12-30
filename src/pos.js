@@ -4,10 +4,10 @@
 // can't overwrite each other. Money goes where restaurant money always went: 'income'/'Restoran' in the open shift,
 // or a 'charge' on the guest's bill, with transactions.check_id pointing here.
 import { db, tx } from './db.js';
-import { HttpError, str, int, date, nowStamp, isLate } from './util.js';
+import { HttpError, str, int, cents, date, nowStamp, isLate } from './util.js';
 import { can } from './auth.js';
 import { billTotal, billText, lineSum } from '../public/js/posMath.js';
-import { RESTAURANT, requireOpenShift, assertOnDuty, currentShiftId, orderPaid } from './shifts.js';
+import { RESTAURANT, requireOpenShift, assertOnDuty, currentShiftId, orderPaid, deskLimit } from './shifts.js';
 import { foldName } from './staff.js';
 
 db.exec(`
@@ -71,8 +71,28 @@ CREATE TABLE IF NOT EXISTS pos_waiter_moves (
 if (!db.prepare('PRAGMA table_info(pos_checks)').all().some((c) => c.name === 'waiter')) {
   db.exec("ALTER TABLE pos_checks ADD COLUMN waiter_id INTEGER; ALTER TABLE pos_checks ADD COLUMN waiter TEXT NOT NULL DEFAULT '';");
 }
+// How much of a line the kitchen has been told to make: the difference with qty is what the next slip says, also when it
+// is less (sent stays for pages opened before). order_id: the waiter's order a line came with (src/orders.js).
+{
+  const cols = db.prepare('PRAGMA table_info(pos_lines)').all().map((c) => c.name);
+  if (!cols.includes('sent_qty')) db.exec("ALTER TABLE pos_lines ADD COLUMN sent_qty INTEGER NOT NULL DEFAULT 0; UPDATE pos_lines SET sent_qty = qty WHERE sent = 1 AND state != 'void'");
+  if (!cols.includes('order_id')) db.exec('ALTER TABLE pos_lines ADD COLUMN order_id INTEGER');
+}
+// 1: the discount was given by somebody who may give any.
+if (!db.prepare('PRAGMA table_info(pos_checks)').all().some((c) => c.name === 'discount_ok')) db.exec('ALTER TABLE pos_checks ADD COLUMN discount_ok INTEGER NOT NULL DEFAULT 0');
+// Prices the menu had, and until when: what was sold without internet at yesterday's price is still right.
+db.exec(`
+CREATE TABLE IF NOT EXISTS menu_old_prices (item_id INTEGER NOT NULL, price INTEGER NOT NULL, until_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_menu_old_prices ON menu_old_prices(item_id);
+CREATE TRIGGER IF NOT EXISTS menu_price_changed AFTER UPDATE OF price ON menu_items WHEN OLD.price != NEW.price
+  BEGIN INSERT INTO menu_old_prices VALUES (OLD.id, OLD.price, unixepoch()); END;
+CREATE TRIGGER IF NOT EXISTS menu_item_gone AFTER DELETE ON menu_items
+  BEGIN INSERT INTO menu_old_prices VALUES (OLD.id, OLD.price, unixepoch()); END;`);
+const wasPrice = (itemId, price) => !!db.prepare('SELECT 1 FROM menu_old_prices WHERE item_id = ? AND price = ? AND until_at > ?')
+  .get(itemId, price, Math.floor(new Date(nowStamp().replace(' ', 'T')) / 1000) - 86400);
+
 /** The people of the staff list whose role is waiter, however it is spelled ("Ofisiant", "ofisant", "Baş offisiant"). */
-const waiters = () => db.prepare('SELECT id, name, role FROM staff WHERE active = 1 ORDER BY name').all()
+export const waiters = () => db.prepare('SELECT id, name, role FROM staff WHERE active = 1 ORDER BY name').all()
   .filter((s) => /of[a-z]{0,6}ant|garson|waiter/.test(foldName(s.role))).map(({ id, name }) => ({ id, name }));
 
 // The groups of the hotel's present POS; the products are written on the "Menyu" tab.
@@ -107,11 +127,11 @@ if (!db.prepare('PRAGMA table_info(menu_categories)').all().some((c) => c.name =
 
 const UID = /^[0-9a-f]{16,40}(-\d+)?$/;
 const uidOf = (v) => { if (typeof v !== 'string' || !UID.test(v)) throw new HttpError(400, 'Hesabın nömrəsi düzgün deyil'); return v; };
-const bill = (uid) => db.prepare('SELECT * FROM pos_checks WHERE uid = ?').get(uidOf(uid));
+export const bill = (uid) => db.prepare('SELECT * FROM pos_checks WHERE uid = ?').get(uidOf(uid));
 const linesOf = (id) => db.prepare('SELECT * FROM pos_lines WHERE check_id = ? ORDER BY pos, at, uid').all(id);
 
 /** A bill as the screen shows it, with its lines, sums, and where the money went. */
-function full(c) {
+export function full(c) {
   const lines = linesOf(c.id).map(({ check_id, pos, ...l }) => l);
   const who = c.stay_id ? db.prepare('SELECT s.guest_name, r.number FROM stays s JOIN rooms r ON r.id = s.room_id WHERE s.id = ?').get(c.stay_id)
     : c.reservation_id ? db.prepare('SELECT v.guest_name, r.number FROM reservations v JOIN rooms r ON r.id = v.room_id WHERE v.id = ?').get(c.reservation_id) : null;
@@ -126,9 +146,15 @@ export function openBillOf(field, id) {
   return list.length ? { n: list.length, sum: list.reduce((a, c) => a + full(c).total, 0) } : null;
 }
 
+/** Every bill not closed yet: { n, sum }. */
+export function openBills() {
+  const list = db.prepare("SELECT * FROM pos_checks WHERE status = 'open'").all();
+  return { n: list.length, sum: list.reduce((a, c) => a + full(c).total, 0) };
+}
+
 export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden }) {
   const maySee = (user) => { if (!can(user, 'shift') && !can(user, 'finance')) throw forbidden(); };
-  const priceOf = (v) => int(v, 'Qiymət', { min: 0, max: 100000000 });
+  const priceOf = (v) => cents(v, 'Qiymət');
 
   // ---------------------------------------------------------------- the menu
   const menu = () => ({
@@ -241,7 +267,19 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
       waiters: waiters(),
       open: db.prepare("SELECT * FROM pos_checks WHERE status = 'open' ORDER BY id").all().map(full),
       closed: shift ? db.prepare("SELECT * FROM pos_checks WHERE status = 'closed' AND shift_id = ? ORDER BY closed_at DESC, id DESC LIMIT 100").all(shift).map(full) : [],
+      closed_count: shift ? db.prepare("SELECT COUNT(*) AS n FROM pos_checks WHERE status = 'closed' AND shift_id = ?").get(shift).n : 0,
     };
+  });
+  // Closed bills, 100 at a time (before: the last number shown): of a period for finance, of the open shift for reception.
+  route('GET', '/api/pos/closed', 'any', ({ query, user }) => {
+    maySee(user);
+    const before = query.before ? int(query.before, 'before', { min: 1 }) : Number.MAX_SAFE_INTEGER;
+    if (!query.from) {
+      return db.prepare("SELECT * FROM pos_checks WHERE status = 'closed' AND shift_id = ? AND id < ? ORDER BY id DESC LIMIT 100").all(currentShiftId() ?? 0, before).map(full);
+    }
+    requirePerm(user, 'finance');
+    return db.prepare("SELECT * FROM pos_checks WHERE status = 'closed' AND closed_at >= ? AND closed_at <= ? AND id < ? ORDER BY id DESC LIMIT 100")
+      .all(date(query.from, 'Başlanğıc tarix'), `${date(query.to, 'Son tarix')} 99`, before).map(full);
   });
 
   const same = (c, rev) => {
@@ -253,33 +291,37 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
   function writeLines(c, sent, user) {
     const old = new Map(linesOf(c.id).map((l) => [l.uid, l]));
     const now = nowStamp();
-    const put = db.prepare(`INSERT INTO pos_lines(uid, check_id, pos, item_id, name, category, price, menu_price, qty, note, state, reason, sent, at, by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const put = db.prepare(`INSERT INTO pos_lines(uid, check_id, pos, item_id, name, category, price, menu_price, qty, note, state, reason, sent, at, by, sent_qty)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(uid) DO UPDATE SET pos = excluded.pos, price = excluded.price, qty = excluded.qty, note = excluded.note, state = excluded.state,
-        reason = excluded.reason, sent = excluded.sent, by = CASE WHEN state = excluded.state THEN by ELSE excluded.by END`);
+        reason = excluded.reason, sent = excluded.sent, sent_qty = excluded.sent_qty, by = CASE WHEN state = excluded.state THEN by ELSE excluded.by END`);
     const seen = new Set();
     sent.forEach((x, n) => {
       const uid = uidOf(x?.uid);
       if (seen.has(uid)) throw new HttpError(400, 'Hesabda eyni sətir iki dəfə yazılıb');
       seen.add(uid);
       const was = old.get(uid);
-      if (was?.state === 'void') return; // removed for good
+      if (was?.state === 'void') { // removed for good; the kitchen may have been told now
+        if (x.sent_qty === 0 && was.sent_qty) db.prepare('UPDATE pos_lines SET sent_qty = 0 WHERE uid = ?').run(uid);
+        return;
+      }
       if (!was && db.prepare('SELECT 1 FROM pos_lines WHERE uid = ?').get(uid)) throw new HttpError(409, 'Bu hesab başqa yerdə dəyişdirilib.', 'check_changed');
       const state = ['ok', 'treat', 'void'].includes(x.state) ? x.state : 'ok';
       const qty = int(x.qty, 'Miqdar', { min: 1, max: 100000 });
       const price = priceOf(x.price);
       const m = x.item_id ? db.prepare('SELECT i.*, c.name AS category FROM menu_items i JOIN menu_categories c ON c.id = i.category_id WHERE i.id = ?').get(int(x.item_id, 'Məhsul')) : null;
       // Another price than the menu's: only for products sold at an open price, or by finance. What was written
-      // without internet has been sold already: it is accepted and the report shows the difference.
-      if (price !== (was?.price ?? m?.price) && !m?.open_price && !can(user, 'finance') && !isLate()) {
+      // without internet may have the price the menu had then.
+      if (price !== (was?.price ?? m?.price) && !m?.open_price && !can(user, 'finance') && !(isLate() && x.item_id && wasPrice(int(x.item_id, 'Məhsul'), price))) {
         throw new HttpError(403, `${m ? m.name : 'Məhsul'}: qiyməti yalnız rəhbər dəyişə bilər. Menyu yenilənibsə, məhsulu silib yenidən əlavə edin.`, 'price');
       }
       const reason = str(x.reason, 120);
       if (state !== 'ok' && was && was.state !== state && !reason) throw new HttpError(400, 'Səbəbi yazın');
+      const sentQty = x.sent_qty === undefined ? was?.sent_qty || (x.sent ? qty : 0) : int(x.sent_qty, 'Miqdar', { min: 0, max: 100000 });
       put.run(uid, c.id, n, was?.item_id ?? m?.id ?? null, was?.name ?? m?.name ?? named(x.name), was?.category ?? m?.category ?? str(x.category, 80), price,
-        was ? was.menu_price : m && !m.open_price ? m.price : null, qty, str(x.note, 120), state, reason, x.sent || was?.sent ? 1 : 0, was?.at ?? now, who(user));
+        was ? was.menu_price : m && !m.open_price ? m.price : null, qty, str(x.note, 120), state, reason, sentQty || was?.sent ? 1 : 0, was?.at ?? now, who(user), sentQty);
       if (was && state !== 'void' && qty < was.qty) {
-        put.run(`${uid.slice(0, 32)}-${c.rev}${n}`, c.id, n, was.item_id, was.name, was.category, was.price, was.menu_price, was.qty - qty, '', 'void', 'miqdar azaldıldı', was.sent, now, who(user));
+        put.run(`${uid.slice(0, 32)}-${c.rev}${n}`, c.id, n, was.item_id, was.name, was.category, was.price, was.menu_price, was.qty - qty, '', 'void', 'miqdar azaldıldı', was.sent, now, who(user), 0);
       }
     });
     for (const l of old.values()) {
@@ -291,7 +333,7 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
     const { total, lines } = full(c);
     if (!lines.some((l) => l.state !== 'void')) throw new HttpError(400, 'Hesab boşdur');
     if (int(close.total, 'Yekun', { min: 0 }) !== total) throw new HttpError(409, 'Hesabın məbləği dəyişib. Yoxlayıb yenidən bağlayın.', 'check_changed');
-    const pay = { cash: int(close.cash, 'Nağd', { min: 0, def: 0 }), card: int(close.pos, 'POS', { min: 0, def: 0 }), transfer: int(close.transfer, 'Köçürmə', { min: 0, def: 0 }) };
+    const pay = { cash: cents(close.cash, 'Nağd', { def: 0 }), card: cents(close.pos, 'POS', { def: 0 }), transfer: cents(close.transfer, 'Köçürmə', { def: 0 }) };
     const paid = pay.cash + pay.card + pay.transfer;
     if (close.unpaid) { // the house pays: staff meal, the owner's guest
       if (paid) throw new HttpError(400, 'Ödənməz hesaba pul yazılmır');
@@ -315,10 +357,21 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
   }
   const placeOf = (c) => { const f = full(c); return f.room_number ? `Otaq ${f.room_number}` : c.place; };
 
+  /** Reception's discount goes only so far; one a manager has put on the bill stays. */
+  function checkDiscount(c, before, user) {
+    if (can(user, 'finance')) { db.prepare('UPDATE pos_checks SET discount_ok = ? WHERE id = ?').run(c.discount_pct || c.discount_sum ? 1 : 0, c.id); return; }
+    const kept = before && before.discount_pct === c.discount_pct && before.discount_sum === c.discount_sum;
+    if (kept && c.discount_ok) return;
+    if (c.discount_ok) db.prepare('UPDATE pos_checks SET discount_ok = 0 WHERE id = ?').run(c.id);
+    const { gross, discount } = full(c);
+    if (discount > Math.ceil((gross * deskLimit()) / 100)) throw new HttpError(403, `Resepşn ən çox ${deskLimit()}% endirim edə bilər. Artığını rəhbər yazmalıdır.`, 'discount');
+  }
+
   /** [id, name] for the bill. Not sent (a page opened before waiters came): as it was. */
   function waiterOf(body, c) {
     if (body.waiter_id === undefined) return [c?.waiter_id ?? null, c?.waiter ?? ''];
-    if (!body.waiter_id) return [null, ''];
+    // A waiter who orders from the phone but isn't on the staff list has a name only.
+    if (!body.waiter_id) return [null, c && !c.waiter_id && body.waiter === c.waiter ? c.waiter : ''];
     const id = int(body.waiter_id, 'Ofisiant', { min: 1 });
     if (id === c?.waiter_id) return [id, c.waiter];
     const w = waiters().find((x) => x.id === id);
@@ -331,6 +384,7 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
   route('POST', '/api/pos/checks', 'shift', ({ body, user }) => tx(() => {
     const uid = uidOf(body.uid);
     let c = bill(uid);
+    const before = c;
     same(c, int(body.rev, 'rev', { min: 0, def: 0 }));
     if (!Array.isArray(body.lines) || body.lines.length > 300) throw new HttpError(400, 'Yanlış məlumat formatı');
     if (!c && !body.lines.length) throw new HttpError(400, 'Hesab boşdur');
@@ -340,7 +394,7 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
     if (stay_id && stay_id !== c?.stay_id && db.prepare('SELECT status FROM stays WHERE id = ?').get(stay_id)?.status !== 'in' && !isLate()) throw new HttpError(400, 'Bu qonaq oteldə deyil.');
     if (reservation_id && reservation_id !== c?.reservation_id && db.prepare('SELECT status FROM reservations WHERE id = ?').get(reservation_id)?.status !== 'checked_in' && !isLate()) throw new HttpError(400, 'Bu qonaq oteldə deyil.');
     const pct = int(body.discount_pct, 'Endirim', { min: 0, max: 100, def: 0 });
-    const f = [str(body.place, 40), stay_id, reservation_id, int(body.persons, 'Nəfər', { min: 1, max: 99, def: 1 }), str(body.note, 200), pct, pct ? 0 : int(body.discount_sum, 'Endirim', { min: 0, def: 0 }), ...waiterOf(body, c)];
+    const f = [str(body.place, 40), stay_id, reservation_id, int(body.persons, 'Nəfər', { min: 1, max: 99, def: 1 }), str(body.note, 200), pct, pct ? 0 : cents(body.discount_sum, 'Endirim', { def: 0 }), ...waiterOf(body, c)];
     if (!c) {
       db.prepare(`INSERT INTO pos_checks(place, stay_id, reservation_id, persons, note, discount_pct, discount_sum, waiter_id, waiter, uid, opened_at, opened_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(...f, uid, nowStamp(), who(user));
@@ -351,6 +405,7 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
     }
     c = bill(uid);
     writeLines(c, body.lines, user);
+    if (body.cancel === undefined) checkDiscount(c, before, user);
     const end = (status, unpaid, reason) => db.prepare('UPDATE pos_checks SET status = ?, unpaid = ?, reason = ?, shift_id = ?, closed_at = ?, closed_by = ? WHERE id = ?')
       .run(status, unpaid, reason, currentShiftId(), nowStamp(), who(user), c.id);
     if (body.cancel !== undefined) {
@@ -379,13 +434,14 @@ export function registerPosRoutes({ route, requirePerm, insertTx, who, forbidden
     });
     if (!take.length) throw new HttpError(400, 'Ayrılacaq sətirləri seçin');
     if (take.reduce((a, x) => a + x.qty, 0) >= lines.reduce((a, l) => a + l.qty, 0)) throw new HttpError(400, 'Köhnə hesabda da bir şey qalmalıdır');
-    const id = Number(db.prepare(`INSERT INTO pos_checks(uid, place, stay_id, reservation_id, persons, discount_pct, waiter_id, waiter, opened_at, opened_by) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`)
-      .run(uid, c.place, c.stay_id, c.reservation_id, c.discount_pct, c.waiter_id, c.waiter, nowStamp(), who(user)).lastInsertRowid);
+    const id = Number(db.prepare(`INSERT INTO pos_checks(uid, place, stay_id, reservation_id, persons, discount_pct, discount_ok, waiter_id, waiter, opened_at, opened_by) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`)
+      .run(uid, c.place, c.stay_id, c.reservation_id, c.discount_pct, c.discount_ok, c.waiter_id, c.waiter, nowStamp(), who(user)).lastInsertRowid);
     take.forEach(({ l, qty }, n) => {
       if (qty === l.qty) { db.prepare('UPDATE pos_lines SET check_id = ? WHERE uid = ?').run(id, l.uid); return; }
-      db.prepare('UPDATE pos_lines SET qty = qty - ? WHERE uid = ?').run(qty, l.uid);
-      db.prepare(`INSERT INTO pos_lines(uid, check_id, pos, item_id, name, category, price, menu_price, qty, note, state, reason, sent, at, by)
-        SELECT ?, ?, pos, item_id, name, category, price, menu_price, ?, note, state, reason, sent, at, by FROM pos_lines WHERE uid = ?`).run(`${uid.slice(0, 32)}-${n}`, id, qty, l.uid);
+      const told = Math.min(qty, l.sent_qty);
+      db.prepare('UPDATE pos_lines SET qty = qty - ?, sent_qty = sent_qty - ? WHERE uid = ?').run(qty, told, l.uid);
+      db.prepare(`INSERT INTO pos_lines(uid, check_id, pos, item_id, name, category, price, menu_price, qty, note, state, reason, sent, at, by, sent_qty, order_id)
+        SELECT ?, ?, pos, item_id, name, category, price, menu_price, ?, note, state, reason, sent, at, by, ?, order_id FROM pos_lines WHERE uid = ?`).run(`${uid.slice(0, 32)}-${n}`, id, qty, told, l.uid);
     });
     db.prepare('UPDATE pos_checks SET rev = rev + 1 WHERE id = ?').run(c.id);
     return { from: full(bill(c.uid)), to: full(bill(uid)) };

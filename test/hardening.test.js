@@ -77,10 +77,10 @@ test('a closed shift stays as it was counted; an open one is corrected only by w
 
 test('changes to a 12-hour stay are recorded with who made them', async () => {
   const s = await stay(2, 'Qiymət Dəyişən', '0503333333', { cash: 1000 });
-  await anna.put(`/stays/${s.id}`, { price: 1000 });
-  await anna.post(`/stays/${s.id}/extend`, { hours: 1, price: 1000 });
+  await anna.put(`/stays/${s.id}`, { price: 2000 });
+  await anna.post(`/stays/${s.id}/extend`, { hours: 1, price: 500 });
   const { changes } = (await boss.get(`/stays/${s.id}`)).data;
-  assert.deepEqual(changes.filter((c) => c.field === 'price').map((c) => [c.by, c.old_value, c.new_value]), [['anna', '3000', '1000'], ['anna', '1000', '2000']]);
+  assert.deepEqual(changes.filter((c) => c.field === 'price').map((c) => [c.by, c.old_value, c.new_value]), [['anna', '3000', '2000'], ['anna', '2000', '2500']]);
   assert.equal(changes.filter((c) => c.field === 'due_at').length, 1);
 });
 
@@ -115,11 +115,11 @@ test('guests are found whatever the case and with or without Azerbaijani letters
 test('extending a stay over a booking asks first', async () => {
   const s = await stay(4, 'Uzadan', '0505555555');
   await anna.post('/reservations', { room_id: rooms[4].id, guest_name: 'Gələcək', phone: '0506666666', check_in: day(3), check_out: day(4) });
-  const r = await anna.post(`/stays/${s.id}/extend`, { hours: 72, price: 0 });
+  const r = await anna.post(`/stays/${s.id}/extend`, { hours: 72 });
   assert.equal(r.status, 409);
   assert.equal(r.data.code, 'room_reserved');
   assert.equal((await anna.post(`/stays/${s.id}/extend`, { hours: 1 })).status, 200, 'an hour is no clash');
-  assert.equal((await anna.post(`/stays/${s.id}/extend`, { hours: 72, price: 0, force: true })).status, 200);
+  assert.equal((await anna.post(`/stays/${s.id}/extend`, { hours: 72, force: true })).status, 200);
 });
 
 test('the blacklist cannot be passed by renaming a guest afterwards', async () => {

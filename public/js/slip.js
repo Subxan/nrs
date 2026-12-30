@@ -70,7 +70,7 @@ export function printBill(c, now, user) {
 /** An order for the kitchen or the bar. With a printer named it throws when that doesn't take it, so the order isn't taken for given. */
 export async function printOrder(c, name, lines, now, user, printer) {
   const html = `<div class="s-title">${esc(name)}</div>${head(c, now, user)}<hr>
-    ${lines.map((l) => `<div class="s-dish">${QTY(l.qty)} × ${esc(l.name)}${l.note ? `<em>${esc(l.note)}</em>` : ''}</div>`).join('')}
+    ${lines.map((l) => `<div class="s-dish">${l.cancel ? 'LƏĞV: ' : ''}${QTY(l.qty)} × ${esc(l.name)}${l.note ? `<em>${esc(l.note)}</em>` : ''}</div>`).join('')}
     ${c.note ? `<hr><div class="s-dish">${esc(c.note)}</div>` : ''}`;
   if (!printer) { await print(html, false); return; }
   const el = put(html);

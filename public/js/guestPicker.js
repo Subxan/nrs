@@ -3,7 +3,7 @@
 // (at most 8, never the whole base). Picking one fills the form and shows what reception should know:
 // which visit this is, DM, a blacklist warning with its reason, and the guest's note.
 import { get } from './api.js';
-import { esc, fmtDate, can, confirmDialog, toast } from './ui.js';
+import { esc, money, fmtDate, can, confirmDialog, toast } from './ui.js';
 import { icon } from './icons.js';
 import { phoneOf, setPhone } from './phoneField.js';
 
@@ -93,7 +93,7 @@ export function attachGuestPicker(form, { onPick } = {}) {
     menu.innerHTML = found.map((g, i) => `
       <button type="button" class="gpick-item ${i === active ? 'on' : ''} ${g.blacklisted ? 'bad' : ''}" data-i="${i}">
         <span class="gpick-name">${esc(g.name)}${g.regular ? ' <span class="badge dm-badge" title="Daimi müştəri — tez-tez gələn qonaq">DM</span>' : ''}${g.blacklisted ? ' <span class="badge black-badge" title="Qara siyahı: rəhbərin icazəsi olmadan yerləşdirilmir və bron edilmir">qara siyahı</span>' : ''}</span>
-        <span class="gpick-meta">${[g.phone, g.id_document].filter(Boolean).map(esc).join(' · ') || 'əlaqə yoxdur'} · ${g.visits ? `${g.visits} dəfə` : 'ilk dəfə'}</span>
+        <span class="gpick-meta">${[g.phone, g.id_document].filter(Boolean).map(esc).join(' · ') || 'əlaqə yoxdur'} · ${g.visits ? `${g.visits} dəfə` : 'ilk dəfə'}${g.due > 0 ? ` · <strong class="neg">borcu qalıb: ${money(g.due)}</strong>` : ''}</span>
       </button>`).join('');
     menu.hidden = false;
     place();
@@ -239,6 +239,9 @@ export function attachGuestPicker(form, { onPick } = {}) {
  * stands and is shown in the form.
  */
 export async function confirmBlacklisted(e) {
+  if (e?.code === 'like_blacklisted') {
+    return confirmDialog(`${e.message} Bu başqa adamdır?`, { title: 'Qara siyahı', subtitle: 'Sənədinə baxın', icon: 'ban', tone: 'bad', ok: 'Bəli, başqa adamdır', cancel: 'Geri' });
+  }
   if (e?.code !== 'blacklisted' || !(can('guests') || can('finance'))) throw e;
   return confirmDialog(e.message.replace(' Yerləşdirmək üçün rəhbərin icazəsi lazımdır.', ''), {
     title: 'Qara siyahıdakı qonaq', subtitle: 'Yalnız rəhbər icazə verə bilər', icon: 'ban', tone: 'bad',

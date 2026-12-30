@@ -18,6 +18,7 @@
       <a href="#/" data-nav="/" data-perm="reservations.view" data-icon="bell">Resepşn</a>
       <a href="#/map" data-nav="/map" data-perm="any" data-icon="rooms">Otaq xəritəsi</a>
       <a href="#/pos" data-nav="/pos" data-perm="shift|finance" data-icon="utensils">Restoran</a>
+      <a href="#/order" data-nav="/order" data-perm="orders" data-icon="receipt">Sifariş götür</a>
       <a href="#/housekeeping" data-nav="/housekeeping" data-perm="housekeeping" data-icon="broom">Təmizlik</a>
       <div class="nav-group">İdarəetmə</div>
       <a href="#/reservations" data-nav="/reservations" data-perm="reservations.view" data-icon="calendar">Rezervasiyalar</a>
@@ -34,7 +35,9 @@
         <div class="theme-switch" id="theme-switch" role="group" aria-label="Rəng rejimi"></div>
         <div class="um-sep"></div>
         <a class="um-item" href="#/speed" data-icon="activity">Sürət yoxlaması</a>
+        <a class="um-item" href="#/app" data-icon="phone">Telefon proqramı</a>
         <button class="um-item" id="change-pass" data-account data-icon="key">Şifrəm</button>
+        <button class="um-item" id="second-step" data-account data-icon="lock">İkinci addım <span class="muted" id="second-step-state"></span></button>
         <button class="um-item" id="logout" data-account data-icon="logout">Hesabdan çıx</button>
       </div>
       <button class="user-card" id="user-card" aria-haspopup="true" aria-expanded="false" aria-controls="user-menu">

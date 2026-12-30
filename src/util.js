@@ -89,9 +89,17 @@ export function int(v, name, { min = -Infinity, max = Infinity, def } = {}) {
   if ((v === undefined || v === null || v === '') && def !== undefined) return def;
   const n = Number(v);
   if (!Number.isInteger(n) || n < min || n > max) {
-    throw new HttpError(400, `${name} tam ədəd olmalıdır${min > -Infinity ? ` (ən azı ${min})` : ''}`);
+    const limits = [min > -Infinity && `ən azı ${min}`, max < Infinity && `ən çoxu ${max}`].filter(Boolean).join(', ');
+    throw new HttpError(400, `${name} tam ədəd olmalıdır${limits ? ` (${limits})` : ''}`);
   }
   return n;
+}
+
+/** The largest single amount: 1 000 000 ₼ in qəpik. A slip of the finger beyond it would break every total it is in. */
+export const MAX_MONEY = 100000000;
+export function cents(v, name, { def } = {}) {
+  if (Number(v) > MAX_MONEY) throw new HttpError(400, `${name}: məbləğ çox böyükdür, yenidən yoxlayın`);
+  return int(v, name, { min: 0, def });
 }
 
 export function date(v, name) {

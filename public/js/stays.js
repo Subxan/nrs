@@ -98,6 +98,9 @@ async function withForce(send, question = 'Yenə də yerləşdirilsin?', yes = '
       if (e.code === 'blacklisted' && !o.force_blacklist) {
         if (!(await confirmBlacklisted(e))) return null;
         o.force_blacklist = true;
+      } else if (e.code === 'like_blacklisted' && !o.not_same_person) {
+        if (!(await confirmBlacklisted(e))) return null;
+        o.not_same_person = true;
       } else if ((e.code === 'room_dirty' || e.code === 'room_reserved') && !o.force) {
         const ok = await confirmDialog(`${e.message} ${question}`, { title: 'Diqqət', icon: 'alert', tone: 'warn', ok: yes });
         if (!ok) return null;
@@ -608,6 +611,71 @@ export async function openWage() {
   });
 }
 
+/** Cash handed to the owner (or change put into the drawer): the takings stay as they are, the drawer changes. */
+export function openCashMove() {
+  openModal({
+    title: 'Kassadan pul verildi', icon: 'cash',
+    body: `
+      <form class="form">
+        <div class="seg small" data-kind><button type="button" class="on" data-k="out">Rəhbərə verildi</button><button type="button" data-k="in">Kassaya qoyuldu</button></div>
+        <label class="field"><span>Nağd məbləğ *</span>${moneyInput('amount', '', 'autofocus required')}</label>
+        <label class="field"><span data-who>Kimə verildi *</span><input name="note" maxlength="200" required placeholder="məs. Rəhbər, gün sonu"></label>
+        <p class="hint">Xərc sayılmır: gəlir olduğu kimi qalır, yalnız kassadakı nağd dəyişir.</p>
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Qeyd et</button></footer>
+      </form>`,
+    onMount(el, close) {
+      let kind = 'out';
+      el.querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => {
+        kind = b.dataset.k;
+        el.querySelectorAll('[data-k]').forEach((x) => x.classList.toggle('on', x === b));
+        el.querySelector('[data-who]').textContent = kind === 'out' ? 'Kimə verildi *' : 'Kim qoydu *';
+      }));
+      handleForm(el.querySelector('form'), async (v) => {
+        const amount = cents(v.amount, 'Məbləğ');
+        if (!(amount > 0)) throw new Error('Sıfırdan böyük məbləğ daxil edin');
+        await post('/shift/cash-move', { kind, amount, note: v.note });
+        close();
+        toast(`${kind === 'out' ? 'Kassadan verildi' : 'Kassaya qoyuldu'}: ${money(amount)}`);
+        changed();
+      });
+    },
+  });
+}
+
+/** A drawer counted wrong, put right by finance after the shift was closed. */
+export function openCountFix(shift) {
+  openModal({
+    title: `Növbə #${shift.id}: sayılan nağdı düzəlt`, icon: 'cash',
+    body: `
+      <form class="form">
+        <label class="field"><span>Düzgün sayılan nağd *</span>${moneyInput('counted_cash', fromCents(shift.counted_cash), 'autofocus required')}</label>
+        <label class="field"><span>Səbəb *</span><input name="reason" maxlength="200" required placeholder="məs. rəqəm səhv yığılıb"></label>
+        <p class="hint">Köhnə rəqəm, kim və niyə dəyişdiyi növbənin səhifəsində qalacaq.</p>
+        <div class="form-error" hidden></div>
+        <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Düzəlt</button></footer>
+      </form>`,
+    onMount(el, close) {
+      handleForm(el.querySelector('form'), async (v) => {
+        await post(`/shifts/${shift.id}/count`, { counted_cash: cents(v.counted_cash, 'Sayılan nağd'), reason: v.reason });
+        close();
+        toast('Düzəldildi');
+        changed();
+      });
+    },
+  });
+}
+
+/** Guests who left owing something: "Ödə" takes it when they come back. */
+export const debtList = (list, canTake) => `<ul class="list">${list.map((x) => `
+  <li><span class="room-chip st-past">${esc(x.room_number)}</span><div class="grow"><button type="button" class="link-name" data-debt="${x.id}">${esc(x.guest_name)}</button>
+    <div class="meta">çıxıb: ${fmtStamp(x.ended_at)}${x.ended_by ? ` · ${esc(personName(x.ended_by))}` : ''}</div></div>
+    <strong class="num neg">${money(x.due)}</strong>${canTake ? `<button class="btn small" data-debt-pay="${x.id}">Ödə</button>` : ''}</li>`).join('')}</ul>`;
+export function wireDebts(el, list) {
+  el.querySelectorAll('[data-debt]').forEach((b) => b.addEventListener('click', () => openStayDetails(Number(b.dataset.debt))));
+  el.querySelectorAll('[data-debt-pay]').forEach((b) => b.addEventListener('click', () => openStayPayment(list.find((x) => x.id === Number(b.dataset.debtPay)))));
+}
+
 // ------------------------------------------------------------------ open / close the shift
 /** After taking over: did the drawer match what the previous shift counted? */
 function handoverResult(title, diff, extra = '') {
@@ -701,6 +769,7 @@ export function closeShiftDialog(summary) {
           <dt>Açılışda kassada</dt><dd>${money(summary.opening_cash)}</dd>
           <dt>Nağd mədaxil</dt><dd>+ ${money(summary.in_by.cash)}</dd>
           <dt>Nağd məxaric</dt><dd>− ${money(summary.out_by.cash)}</dd>
+          ${summary.taken_out ? `<dt>Rəhbərə verilib</dt><dd>− ${money(summary.taken_out)}</dd>` : ''}${summary.put_in ? `<dt>Kassaya qoyulub</dt><dd>+ ${money(summary.put_in)}</dd>` : ''}
           <dt class="strong">Kassada olmalıdır</dt><dd class="strong">${money(summary.expected_cash)}</dd>
           <dt>POS terminal</dt><dd>${money(summary.in_by.card - summary.out_by.card)}</dd>
           ${summary.in_by.transfer || summary.out_by.transfer ? `<dt>Köçürmə</dt><dd>${money(summary.in_by.transfer - summary.out_by.transfer)}</dd>` : ''}
@@ -728,7 +797,13 @@ export function closeShiftDialog(summary) {
         if (!String(v.counted_cash).trim()) throw new Error('Kassadakı nağd pulu sayıb yazın');
         const counted = cents(v.counted_cash, 'Sayılan nağd');
         if (blind && !(await confirmDialog(`Sayılan nağd: ${money(counted)}. Növbə bağlansın? Sonra dəyişmək olmaz.`, { title: 'Növbəni bağla', icon: 'lock', tone: 'warn', ok: 'Bağla', okIcon: 'lock' }))) return;
-        const res = await post('/shift/close', { counted_cash: counted, notes: v.notes });
+        const send = (force) => post('/shift/close', { counted_cash: counted, notes: v.notes, ...(force ? { force } : {}) });
+        let res;
+        try { res = await send(false); } catch (e) {
+          if (e.code !== 'open_checks') throw e;
+          if (!(await confirmDialog(`${e.message} Pulu alınıbsa, əvvəlcə "Restoran" bölməsində bağlayın. Qalsa, növbəti növbəyə keçəcək.`, { title: 'Açıq restoran hesabı var', icon: 'utensils', tone: 'warn', ok: 'Yenə də bağla', cancel: 'Geri' }))) return;
+          res = await send(true);
+        }
         close();
         changed();
         const s = res.summary;

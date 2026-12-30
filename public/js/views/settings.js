@@ -1,5 +1,5 @@
 import { get, put, post, del } from '../api.js';
-import { esc, money, toCents, fromCents, settings, can, openModal, confirmDialog, handleForm, toast, options, HK, currencySign, fmtStamp, personName } from '../ui.js';
+import { esc, money, toCents, fromCents, settings, can, openModal, confirmDialog, handleForm, toast, options, HK, currencySign, fmtStamp, fmtDate, personName } from '../ui.js';
 import { icon } from '../icons.js';
 import { changed } from '../actions.js';
 import { loadSettings } from '../app.js';
@@ -49,6 +49,10 @@ function hotelTab(el) {
           <label class="field"><span>Çekdə telefon</span><input name="receipt_phone" maxlength="60" value="${esc(settings.receipt_phone || '')}" placeholder="məs. (012) 000 00 00"></label>
           <label class="field"><span>Restoran hesabının sonunda yazı</span><input name="receipt_note" maxlength="200" value="${esc(settings.receipt_note || '')}" placeholder="məs. Nuş olsun!"></label>
         </div>
+        <div class="grid-2">
+          <label class="field"><span>Resepşn ən çox neçə faiz güzəşt edə bilər</span><input name="desk_discount_max" type="number" min="0" max="100" value="${esc(settings.desk_discount_max ?? 50)}" required title="Otağın qiymətinə və restoran hesabına aiddir. Artığını yalnız «Maliyyə» icazəsi olan yazır"></label>
+          <label class="field"><span>Vəsiqə şəkilləri nə vaxt silinsin</span><select name="id_photo_months">${options({ 0: 'heç vaxt', 6: 'qonaq 6 ay gəlməsə', 12: 'qonaq 1 il gəlməsə', 24: 'qonaq 2 il gəlməsə', 60: 'qonaq 5 il gəlməsə' }, String(settings.id_photo_months || 0))}</select></label>
+        </div>
         <label class="check"><input type="checkbox" name="blind_count" ${settings.blind_count !== '0' ? 'checked' : ''}>
           <span><strong>Kor sayım</strong><br><span class="muted">Növbə bağlananda resepşn kassada nə olmalı olduğunu görmür: əvvəl sayır, fərq sonra görünür.
           "Maliyyə" icazəsi olanlar həmişə görür.</span></span></label>
@@ -61,6 +65,8 @@ function hotelTab(el) {
   const hotelForm = el.querySelector('[data-hotel]');
   handleForm(hotelForm, async (v) => {
     const f = hotelForm;
+    if (Number(v.id_photo_months) > 0 && !(Number(settings.id_photo_months) > 0)
+      && !(await confirmDialog('Seçilən müddətdə gəlməyən qonaqların vəsiqə şəkilləri hər gün öz-özünə silinəcək. Geri qaytarmaq olmur.', { title: 'Şəkillər silinsin?', ok: 'Bəli, silinsin', danger: true, icon: 'trash' }))) return;
     const hr = String(v.hour_rate ?? '').trim();
     const cents = hr ? toCents(hr) : '';
     if (Number.isNaN(cents)) throw new Error('Saatlıq qiyməti düzgün yazın, məs. 5 və ya 2,50');
@@ -80,8 +86,11 @@ async function backupCard(box) {
       <header class="card-head"><h2>Ehtiyat nüsxə</h2></header>
       <p>Bütün məlumat bir faylda: baza (${sizeText(b.db_bytes)}) və qonaqların sənədləri (${b.files} fayl${b.files ? `, ${sizeText(b.files_bytes)}` : ''}).</p>
       <p class="muted">${b.last_at ? `Son dəfə: ${fmtStamp(b.last_at)}${b.last_by ? ` · ${esc(personName(b.last_by))}` : ''}` : 'Hələ heç vaxt yüklənməyib.'}
-        Hostinq özü nüsxə saxlamır, həftədə bir dəfə yükləyin. Faylda qonaqların şəxsi məlumatı var: heç kimə göndərməyin.</p>
-      <div class="btn-row"><a class="btn primary" href="/api/backup" download data-go>${icon('download')} Bazanı yüklə</a></div>`;
+        Hostinq özü nüsxə saxlamır, həftədə bir dəfə yükləyib başqa yerdə saxlayın. Faylda qonaqların şəxsi məlumatı var: heç kimə göndərməyin.</p>
+      <div class="btn-row"><a class="btn primary" href="/api/backup" download data-go>${icon('download')} Bazanı yüklə</a></div>
+      <h3 style="margin-top:22px">Gündəlik nüsxələr</h3>
+      <p class="muted">Proqram hər gün bazanı özü ayrıca fayla yazır, son 14 gün qalır. Onlar da həmin serverdədir: səhv silinən yazını qaytarmağa kömək edir, server itsə yox. Sənədlərin şəkilləri bura düşmür.</p>
+      ${b.daily.length ? `<ul class="list">${b.daily.map((d) => `<li><div class="grow">${fmtDate(d.day)} <span class="muted">· ${sizeText(d.bytes)}</span></div><a class="btn small ghost" href="/api/backup/daily/${d.day}" download>${icon('download')} Yüklə</a></li>`).join('')}</ul>` : '<p class="muted">Hələ yoxdur: günün ilk girişində yazılır.</p>'}`;
     box.querySelector('[data-go]').addEventListener('click', () => {
       toast('Ehtiyat nüsxə hazırlanır, yükləmə indi başlayacaq');
       setTimeout(() => box.isConnected && show(), 6000);
