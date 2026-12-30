@@ -3,9 +3,11 @@ package uk.dimirror.nrs;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.*;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.*;
 import android.print.*;
@@ -46,7 +48,7 @@ public class MainActivity extends Activity {
     s.setMediaPlaybackRequiresUserGesture(false); // the sound of a new alert
     s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
     s.setTextZoom(100);
-    s.setUserAgentString(s.getUserAgentString() + " NRSApp/2");
+    s.setUserAgentString(s.getUserAgentString() + " NRSApp/3");
     CookieManager.getInstance().setAcceptCookie(true);
     web.setWebViewClient(new Pages());
     web.setWebChromeClient(new Asking());
@@ -82,11 +84,33 @@ public class MainActivity extends Activity {
     try { startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))); } catch (ActivityNotFoundException e) { /* no such window here */ }
   }
 
-  @Override protected void onResume() { super.onResume(); web.onResume(); Listener.appOpen = true; Listener.start(this); if (failed) retry(); }
+  /** A phone whose notifications are turned down is not heard, whatever the sound. Asked once a day; one silenced on purpose is let be. */
+  private void askVolume() {
+    AudioManager a = getSystemService(AudioManager.class);
+    SharedPreferences p = getSharedPreferences("app", MODE_PRIVATE);
+    int max = a.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION);
+    long day = System.currentTimeMillis() / 86400000L;
+    if (a.getRingerMode() != AudioManager.RINGER_MODE_NORMAL || a.getStreamVolume(AudioManager.STREAM_NOTIFICATION) * 10 >= max * 7
+      || !p.getBoolean("asked", false) || p.getLong("volume", 0) == day) return; // the first opening has its own questions
+    p.edit().putLong("volume", day).apply();
+    AlertDialog ask = new AlertDialog.Builder(this).setTitle("Bildiriş səsi zəifdir").setMessage("Telefonda bildirişlərin səsi azaldılıb, sifariş gələndə eşitməyə bilərsiniz.")
+      .setNegativeButton("Qalsın", null).setPositiveButton("Səsi artır", (d, w) -> {
+        try { a.setStreamVolume(AudioManager.STREAM_NOTIFICATION, max, AudioManager.FLAG_SHOW_UI | AudioManager.FLAG_PLAY_SOUND); } catch (SecurityException e) { say("Telefon icazə vermədi, səsi özünüz artırın"); }
+      }).show();
+    for (int b : new int[] { AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE }) ask.getButton(b).setAllCaps(false); // capitals would lose the dot of "i"
+  }
+
+  @Override protected void onResume() { super.onResume(); askVolume(); web.onResume(); Listener.appOpen = true; Listener.start(this); if (failed) retry(); }
   @Override protected void onPause() { super.onPause(); web.onPause(); Listener.appOpen = false; CookieManager.getInstance().flush(); Listener.start(this); } // may have just signed in
   @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); web.saveState(b); }
   @Override protected void onDestroy() { web.destroy(); super.onDestroy(); }
-  @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else moveTaskToBack(true); }
+  /** Back closes what is open on the page (a window, the menu: js/mobile.js) before it leaves the page. */
+  @Override public void onBackPressed() {
+    web.evaluateJavascript("!!(window.nrsBack && nrsBack())", done -> {
+      if ("true".equals(done)) return;
+      if (web.canGoBack()) web.goBack(); else moveTaskToBack(true);
+    });
+  }
 
   @Override protected void onActivityResult(int code, int result, Intent data) {
     if (code == FILE && picking != null) { picking.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data)); picking = null; }
@@ -146,6 +170,15 @@ public class MainActivity extends Activity {
           startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(u, XLSX).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         } catch (ActivityNotFoundException e) { /* nothing here opens Excel files: it is in Downloads */ }
       } catch (IOException | RuntimeException e) { say("Fayl yazılmadı"); }
+    }
+    /** The phone's own bars above and under the page in the page's colours (js/mobile.js), light or dark. */
+    @JavascriptInterface public void bars(int top, int bottom, boolean light) {
+      runOnUiThread(() -> {
+        getWindow().setStatusBarColor(top);
+        if (Build.VERSION.SDK_INT < 26) return;
+        getWindow().setNavigationBarColor(bottom);
+        getWindow().getDecorView().setSystemUiVisibility(light ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
+      });
     }
     @JavascriptInterface public void print() {
       runOnUiThread(() -> getSystemService(PrintManager.class).print("NRS", web.createPrintDocumentAdapter("NRS"), new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build()));

@@ -366,7 +366,8 @@ function askReason(title, question, chips) {
 
 function saleScreen(el, { guests }) {
   el.innerHTML = `
-    <div class="pos-screen">
+    <div class="pos-screen" data-side="${live(cur).length ? 'bill' : 'menu'}">
+      <nav class="seg pos-sides" aria-label="Hesabın bölmələri"><button type="button" data-side-to="bill">Hesab <b data-side-sum></b></button><button type="button" data-side-to="menu">Menyu</button><button type="button" data-side-to="pay">Ödəniş</button></nav>
       <aside class="pos-pay">
         <div class="pos-display" data-display></div>
         <div class="pos-keys">${['7', '8', '9', '4', '5', '6', '1', '2', '3', '0', ',', 'C'].map((k) => `<button type="button" data-key="${k}">${k}</button>`).join('')}
@@ -401,6 +402,10 @@ function saleScreen(el, { guests }) {
       </section>
     </div>`;
   const $ = (s) => el.querySelector(s);
+  // On a phone the three parts are shown one at a time (styles.css); a computer has them side by side.
+  const side = (to) => { $('.pos-screen').dataset.side = to; el.querySelectorAll('[data-side-to]').forEach((b) => b.classList.toggle('on', b.dataset.sideTo === to)); };
+  $('.pos-sides').addEventListener('click', (e) => { const b = e.target.closest('[data-side-to]'); if (b) { side(b.dataset.sideTo); window.scrollTo(0, 0); } });
+  side($('.pos-screen').dataset.side);
   const line = () => cur.lines.find((l) => l.uid === ui.line && l.state !== 'void') || null;
   const need = () => { const l = line(); if (!l) toast('Əvvəlcə hesabdan bir sətir seçin', 'error'); return l; };
   const typed = () => { const v = ui.pad; ui.pad = ''; return v; };
@@ -435,6 +440,7 @@ function saleScreen(el, { guests }) {
     const left = t.total - paidOf(cur);
     $('[data-display]').textContent = ui.pad || '0';
     $('[data-place]').textContent = place(cur);
+    $('[data-side-sum]').textContent = t.total ? money(t.total) : '';
     $('[data-sub]').textContent = [cur.guest_name, cur.id && `№ ${cur.id}`, cur.note].filter(Boolean).join(' · ');
     $('[data-do=waiter]').hidden = !waiters.length && !cur.waiter;
     $('[data-waiter]').textContent = cur.waiter || 'Ofisiant';

@@ -403,6 +403,8 @@ export function openModal({ title, body, wide = false, onMount, onClose, icon: i
   root.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
   const modal = root.querySelector('.modal');
   onMount?.(modal, close);
+  // On a phone the keyboard would jump up over a window nobody has read yet.
+  if (!modal.querySelector('[autofocus]') && window.matchMedia('(max-width: 820px) and (pointer: coarse)').matches) return close;
   (modal.querySelector('[autofocus]') || modal.querySelector('.modal-body input:not([type=hidden]):not([disabled]), .modal-body select, .modal-body textarea'))?.focus();
   return close;
 }

@@ -306,7 +306,7 @@ function sheetView(el, data, rooms, { live }) {
           <h1>Növbə #${shift.id} ${shift.closed_at ? '<span class="badge st-checked_out">bağlanıb</span>' : '<span class="badge st-checked_in">açıq</span>'}</h1>
           <p class="sub">${fmtStamp(shift.opened_at)}${shift.closed_at ? ` – ${fmtStamp(shift.closed_at)}` : ''}</p>
         </div>
-        <div class="btn-row noprint">
+        <div class="btn-row noprint quick">
           ${desk ? '<button class="btn primary" data-new-stay data-icon="plus">Giriş</button>' : ''}
           ${cashier ? `<button class="btn" data-res data-icon="utensils">Restoran</button>
             <button class="btn" data-exp data-icon="receipt">Xərc</button>

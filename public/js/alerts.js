@@ -19,19 +19,36 @@ let lastRoomSig = null;
 const loggedOut = () => document.body.classList.contains('logged-out');
 const minutesUntil = (stamp, now) => Math.round((new Date(stamp.replace(' ', 'T')) - now) / 60000);
 
+// The same call as the Android app's own sound (android/chime.py): four rising notes, twice, loud enough for a busy room.
+let audio;
+let lastBeep = 0;
 function beep() {
+  if (Date.now() - lastBeep < 2500) return; // several news at once: one call
+  lastBeep = Date.now();
   try {
-    const ctx = new AudioContext();
-    [0, 0.25].forEach((t) => {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.frequency.value = 880;
-      g.gain.setValueAtTime(0.15, ctx.currentTime + t);
-      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.2);
-      o.connect(g).connect(ctx.destination);
-      o.start(ctx.currentTime + t);
-      o.stop(ctx.currentTime + t + 0.2);
-    });
+    audio ||= new AudioContext();
+    audio.resume();
+    const press = audio.createDynamicsCompressor();
+    press.connect(audio.destination);
+    for (const start of [0, 1.25]) {
+      [1046.5, 1318.5, 1568, 2093].forEach((f, i) => {
+        const at = audio.currentTime + 0.05 + start + i * 0.16;
+        const long = i === 3 ? 0.9 : 0.28;
+        const g = audio.createGain();
+        g.gain.setValueAtTime(0.6, at);
+        g.gain.exponentialRampToValueAtTime(0.001, at + long);
+        g.connect(press);
+        for (const [n, part] of [[1, 1], [2, 0.5]]) {
+          const o = audio.createOscillator();
+          const p = audio.createGain();
+          o.frequency.value = f * n;
+          p.gain.value = part;
+          o.connect(p).connect(g);
+          o.start(at);
+          o.stop(at + long);
+        }
+      });
+    }
   } catch { /* no sound available */ }
 }
 
@@ -193,7 +210,7 @@ async function checkOrders() {
 // ---- what /alerts/mine has and nothing above shows: a room to clean, an order taken in or ready, a bill or a change asked for.
 // In the Android app the phone's own notification says it (android/, Listener.java).
 const IN_APP = Number(/NRSApp\/(\d+)/.exec(navigator.userAgent)?.[1] || 0);
-const APP_NOW = 2; // VERSION in android/build.sh
+const APP_NOW = 3; // VERSION in android/build.sh
 async function checkMine() {
   if (loggedOut() || IN_APP || !(can('housekeeping') || can('orders') || can('shift'))) return;
   let list;

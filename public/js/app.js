@@ -16,6 +16,7 @@ import { expensesPage } from './views/expenses.js';
 import { startAlerts } from './alerts.js';
 import { net } from './net.js';
 import { startLive } from './live.js';
+import { drawTabs, markTab } from './mobile.js';
 import { clearDrafts, draftsFor } from './draft.js';
 import { offlinePage, drawBar, waitingCount } from './offline.js';
 import { clearKept, flush, drawFromMemory, endMemory, changedSince, startDrawing, endDrawing, forget } from './outbox.js';
@@ -62,6 +63,7 @@ function applyPermissions() {
     while (n && !n.classList.contains('nav-group')) { if (!n.hidden) any = true; n = n.nextElementSibling; }
     g.hidden = !any;
   });
+  drawTabs();
   localStorage.setItem('nav', [...document.querySelectorAll('.sidebar nav > *')].map((e) => (e.hidden ? 1 : 0)).join('')); // nav-boot.js
 }
 
@@ -93,7 +95,7 @@ function addHeadTools() {
   const tools = document.createElement('div');
   tools.className = 'head-tools';
   tools.innerHTML = `<button class="btn icon-btn" data-refresh title="Yenilə" aria-label="Yenilə">${icon('refresh')}</button>
-    ${can('reservations.edit') && !head.querySelector('[data-new]') ? `<button class="btn primary" data-new-res>${icon('plus')} Yeni rezervasiya</button>` : ''}`;
+    ${can('reservations.edit') && !head.querySelector('[data-new]') ? `<button class="btn primary ${/^#?\/?(map|dashboard)?(\?|$)/.test(location.hash.slice(1)) ? '' : 'desk-only'}" data-new-res aria-label="Yeni rezervasiya">${icon('plus')} <span class="w-only">Yeni rezervasiya</span><span class="p-only">Bron</span></button>` : ''}`;
   // Pages with their own toolbar: the tools join it after a separator, so it wraps as one row.
   const row = head.querySelector(':scope > .btn-row');
   if (row) { row.insertAdjacentHTML('beforeend', '<span class="tb-sep" aria-hidden="true"></span>'); row.append(tools); } else head.append(tools);
@@ -162,6 +164,7 @@ async function render({ quick = false, open = false, again = false } = {}) {
     return;
   }
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav));
+  markTab();
   const ctx = {
     params: path.match(re).slice(1),
     query: Object.fromEntries(new URLSearchParams(qs)),

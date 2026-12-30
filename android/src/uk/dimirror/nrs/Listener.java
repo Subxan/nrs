@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.media.*;
+import android.net.Uri;
 import android.os.*;
 import android.webkit.CookieManager;
 import java.io.*;
@@ -17,7 +18,9 @@ import org.json.*;
  * answers the moment anybody saves something. Signed in with the page's own cookie.
  */
 public class Listener extends Service {
-  static final String NEWS = "news", ON = "on";
+  // A channel keeps the sound it was made with for good: another sound needs another name (and the old one taken away).
+  static final String NEWS = "news3", ON = "on";
+  private static final long[] SHAKE = { 0, 400, 150, 400, 150, 800 };
   static final int EVERY = 30000, SIGNED_OUT = 300000;
   static volatile boolean appOpen = false;
   private volatile boolean running;
@@ -38,10 +41,10 @@ public class Listener extends Service {
   @Override public void onCreate() {
     NotificationManager m = getSystemService(NotificationManager.class);
     if (Build.VERSION.SDK_INT >= 26) {
+      m.deleteNotificationChannel("news");
       NotificationChannel news = new NotificationChannel(NEWS, "Sifariş və təmizlik", NotificationManager.IMPORTANCE_HIGH);
-      news.enableVibration(true);
-      news.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
-        new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
+      news.setVibrationPattern(SHAKE);
+      news.setSound(chime(), LOUD);
       m.createNotificationChannel(news);
       NotificationChannel on = new NotificationChannel(ON, "Proqram işləyir", NotificationManager.IMPORTANCE_MIN);
       on.setShowBadge(false);
@@ -90,10 +93,18 @@ public class Listener extends Service {
     }
   }
 
+  /** The app's own sound, at the volume of a call; newer Androids play it at that of notifications all the same (MainActivity.askVolume).
+   * A silenced phone stays silent. */
+  private static final AudioAttributes LOUD = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
+  /** By name: the number of a resource may change with an update, the channel would still ask for the old one. */
+  private Uri chime() { return Uri.parse("android.resource://" + getPackageName() + "/raw/chime"); }
+
   private Notification.Builder builder(String channel) {
     Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, channel)
       : new Notification.Builder(this).setPriority(channel.equals(NEWS) ? Notification.PRIORITY_HIGH : Notification.PRIORITY_MIN)
-        .setDefaults(channel.equals(NEWS) ? Notification.DEFAULT_ALL : 0);
+        .setDefaults(channel.equals(NEWS) ? Notification.DEFAULT_LIGHTS : 0);
+    if (Build.VERSION.SDK_INT < 26 && channel.equals(NEWS)) b.setSound(chime(), LOUD).setVibrate(SHAKE);
     return b.setSmallIcon(R.drawable.bell).setColor(0xFF2463EB);
   }
 
