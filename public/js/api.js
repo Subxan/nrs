@@ -2,7 +2,7 @@
 // - pressed twice quickly: the second press waits for the first one's answer;
 // - the connection dropped and the same form is sent again within a few minutes: it has the same key.
 // - sent again much later from the same form or its draft: keepKey() carries the key over.
-import { checkNet, watchSlow, limit, net } from './net.js';
+import { checkNet, watchSlow, limit, net, TAB } from './net.js';
 import { forget } from './outbox.js';
 import { waited } from './visits.js';
 
@@ -63,7 +63,7 @@ export async function api(path, { method = 'GET', body, key, timeout, happened }
   try {
     res = await fetch('/api' + path, {
       method,
-      headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}),
+      headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}), ...(method !== 'GET' ? { 'X-Tab': TAB } : {}),
         ...(happened ? { 'X-Happened-At': happened } : {}) },
       body: text,
       signal: time.signal,

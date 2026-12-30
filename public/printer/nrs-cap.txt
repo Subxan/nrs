@@ -1,22 +1,26 @@
 <# : 2>nul
 @echo off
 rem NRS cap komekcisi: prints the hotel program's receipts straight to the receipt printer of this computer.
-rem To remove it: close its window, delete the folder %LOCALAPPDATA%\NRS-Cap and "NRS cap" from the Startup folder.
+rem It works without a window. To remove it: delete the folder %LOCALAPPDATA%\NRS-Cap and "NRS cap" from the Startup folder,
+rem then restart the computer.
 if not exist "%LOCALAPPDATA%\NRS-Cap" mkdir "%LOCALAPPDATA%\NRS-Cap"
-rem An older one that is still running makes room for this one.
-taskkill /f /fi "WINDOWTITLE eq NRS cap" >nul 2>nul
 copy /y "%~f0" "%LOCALAPPDATA%\NRS-Cap\nrs-cap.ps1" >nul
-start "NRS cap" /min powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\NRS-Cap\nrs-cap.ps1" -Startup
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\NRS-Cap\nrs-cap.ps1"
 echo.
-echo   NRS cap komekcisi quruldu. Indi sayta qayidin ve "Printerleri goster" basin.
+if errorlevel 1 (
+  echo   Alinmadi. Bu yazini sekil cekib gonderin.
+  pause
+  exit /b 1
+)
+echo   NRS cap komekcisi quruldu, pencere ozu baglanir. Sayta qayidin ve "Printerleri goster" basin.
 echo.
-pause
+ping -n 7 127.0.0.1 >nul
 exit /b
 #>
 # Listens on this computer only (localhost) and takes print jobs only from the hotel program's own page.
 # Kept in plain ASCII: Windows PowerShell reads a file without a mark as the old code page.
 # Only what PowerShell 2 (Windows 7 as it comes) knows: no ConvertTo-Json, Get-CimInstance, $PSCommandPath or Stream.CopyTo.
-param([int]$Port = 9110, [switch]$Startup, [string]$OutFile = '')
+param([int]$Port = 9110, [switch]$Hidden, [string]$OutFile = '')
 $ErrorActionPreference = 'Stop'
 $Origin = '__ORIGIN__'
 $MaxBytes = 4MB
@@ -94,19 +98,31 @@ public static class NrsRaw {
 }
 '@
 
-if ($Startup) {
-  $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) 'NRS cap.lnk'))
+# Started by a person or with Windows: writes itself into Startup and starts itself again without a window, then this one is
+# done. Not "-WindowStyle Hidden": the terminal of Windows 11 leaves a window of its own then.
+if (-not $Hidden -and -not $OutFile) {
+  $shell = New-Object -ComObject WScript.Shell
+  $run = '-NoProfile -ExecutionPolicy Bypass -File "' + $Me + '"'
+  $link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) 'NRS cap.lnk'))
   $link.TargetPath = 'powershell.exe'
-  $link.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $Me + '"'
+  $link.Arguments = $run
   $link.WindowStyle = 7
   $link.Save()
+  [void]$shell.Run("powershell.exe $run -Hidden -Port $Port", 0, $false)
+  exit 0
+}
+# An older one that is still running makes room for this one, with a window or without.
+if ($Hidden) {
+  $old = @(Get-WmiObject Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.ToLower().Contains($Me.ToLower()) })
+  foreach ($o in $old) { try { Stop-Process -Id $o.ProcessId -Force } catch { } }
+  if ($old.Count) { Start-Sleep -Milliseconds 700 }
 }
 
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add("http://localhost:$Port/")
 try { $listener.Start() } catch { Write-Host "Already running, or port $Port is taken: $($_.Exception.Message)"; Start-Sleep 5; exit 1 }
 $Host.UI.RawUI.WindowTitle = 'NRS cap'
-Write-Host "NRS cap komekcisi isleyir ($Origin). Bu pencereni baglamayin, kicildin."
+Write-Host "NRS cap komekcisi isleyir ($Origin)."
 
 function Quote([string]$s) {
   $b = New-Object Text.StringBuilder
@@ -144,7 +160,7 @@ while ($listener.IsListening) {
         $at = $ip[[string]$p.PortName]; if (-not $at) { $at = $p.PortName }
         $ports += (Quote $p.Name) + ':' + (Quote $at)
       }
-      Reply $ctx 200 ('{"printers":[' + ($names -join ',') + '],"ports":{' + ($ports -join ',') + '}}')
+      Reply $ctx 200 ('{"printers":[' + ($names -join ',') + '],"ports":{' + ($ports -join ',') + '},"v":2}')
     } elseif ($req.HttpMethod -eq 'GET' -and $req.Url.AbsolutePath -eq '/find') {
       Reply $ctx 200 ('{"found":[' + (@([NrsRaw]::Find() | ForEach-Object { Quote $_ }) -join ',') + ']}')
     } elseif ($req.HttpMethod -eq 'POST' -and $req.Url.AbsolutePath -eq '/print' -and $req.RawUrl -match '\?printer=([^&]+)$') {

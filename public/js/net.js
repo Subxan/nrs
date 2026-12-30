@@ -2,6 +2,7 @@
 // with a small request first; while the connection is down that check repeats every few seconds.
 // Fires "net-change" on window whenever net.down or net.slow changes.
 export const net = { down: false, slow: 0, cut: new AbortController() }; // cut: ends the requests still hanging when the connection drops
+export const TAB = Math.random().toString(36).slice(2, 12); // this page's mark: it isn't told of its own saves (live.js)
 const EVERY = 5000;
 let timer; let checking = null;
 

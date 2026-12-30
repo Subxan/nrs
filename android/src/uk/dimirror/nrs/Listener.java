@@ -12,8 +12,9 @@ import java.util.*;
 import org.json.*;
 
 /**
- * Asks the program every half minute what this person should know (GET /api/alerts/mine: new orders at the desk, rooms to
- * clean, an order taken in) and shows it with a sound, also while the app is closed. Signed in with the page's own cookie.
+ * Asks the program what this person should know (GET /api/alerts/mine: new orders at the desk, rooms to clean, an order
+ * taken in) and shows it with a sound, also while the app is closed. Between two askings it waits on GET /api/changes, which
+ * answers the moment anybody saves something. Signed in with the page's own cookie.
  */
 public class Listener extends Service {
   static final String NEWS = "news", ON = "on";
@@ -21,6 +22,8 @@ public class Listener extends Service {
   static volatile boolean appOpen = false;
   private volatile boolean running;
   private Thread thread;
+  private volatile HttpURLConnection waiting;
+  private String since = "";
   private PowerManager.WakeLock awake;
 
   static void start(Context c) {
@@ -54,19 +57,36 @@ public class Listener extends Service {
   }
 
   @Override public int onStartCommand(Intent i, int flags, int id) {
-    if (thread != null) thread.interrupt(); // opened or just signed in: ask now
+    wake(); // opened or just signed in: ask now
     return START_STICKY;
   }
 
-  @Override public void onDestroy() { running = false; if (thread != null) thread.interrupt(); if (awake.isHeld()) awake.release(); }
+  /** Ends the wait. Closing a connection is network work, which the main thread may not do. */
+  private void wake() {
+    HttpURLConnection c = waiting;
+    if (c != null) new Thread(c::disconnect).start(); else if (thread != null) thread.interrupt();
+  }
+
+  @Override public void onDestroy() { running = false; wake(); if (thread != null) thread.interrupt(); if (awake.isHeld()) awake.release(); }
 
   private void loop() {
     while (running) {
       int wait = EVERY;
-      try { if (!ask()) wait = appOpen ? EVERY / 2 : SIGNED_OUT; } catch (Exception e) { /* no connection: again next time */ }
       // Held over the wait too: a sleeping phone would otherwise stop asking. Not when nobody is signed in.
-      if (wait == EVERY) awake.acquire(EVERY * 3L); else if (awake.isHeld()) awake.release();
-      try { Thread.sleep(wait); } catch (InterruptedException e) { /* ask now */ }
+      awake.acquire(EVERY * 3L);
+      long from = SystemClock.elapsedRealtime();
+      try {
+        // The version first, then the news: what is saved in between ends the wait at once.
+        if (since.isEmpty()) since = version(5000);
+        if (!ask()) wait = appOpen ? EVERY / 2 : SIGNED_OUT;
+        else if (!since.isEmpty()) { since = version(40000); wait = 0; }
+      } catch (Exception e) {
+        // Woken, or no connection. Never faster than this, however the connection fails.
+        since = "";
+        wait = SystemClock.elapsedRealtime() - from < 3000 ? 5000 : 1000;
+      }
+      if (wait > EVERY && awake.isHeld()) awake.release();
+      if (wait > 0) try { Thread.sleep(wait); } catch (InterruptedException e) { /* ask now */ }
     }
   }
 
@@ -82,26 +102,38 @@ public class Listener extends Service {
     return PendingIntent.getActivity(this, id, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
   }
 
+  /** The version of the program's data, once it is newer than the one known (or the server is tired of waiting). "": signed out. */
+  private String version(int limit) throws Exception {
+    String s = fetch("/api/changes?since=" + since, limit);
+    return s == null ? "" : new JSONObject(s).getString("v");
+  }
+
   /** False: nobody is signed in on this phone. */
   private boolean ask() throws Exception {
+    String s = fetch("/api/alerts/mine", 20000);
+    if (s == null) return false;
+    show(new JSONArray(s));
+    return true;
+  }
+
+  /** An answer as text; null: nobody is signed in. */
+  private String fetch(String path, int limit) throws Exception {
     String site = getString(R.string.site);
     String cookie = CookieManager.getInstance().getCookie(site);
-    if (cookie == null || cookie.isEmpty()) return false;
-    HttpURLConnection c = (HttpURLConnection) new URL(site + "/api/alerts/mine").openConnection();
-    JSONArray list;
+    if (cookie == null || cookie.isEmpty()) return null;
+    HttpURLConnection c = (HttpURLConnection) new URL(site + path).openConnection();
     try {
-      c.setConnectTimeout(10000); c.setReadTimeout(20000); c.setInstanceFollowRedirects(false); c.setUseCaches(false);
+      c.setConnectTimeout(10000); c.setReadTimeout(limit); c.setInstanceFollowRedirects(false); c.setUseCaches(false);
       c.setRequestProperty("Cookie", cookie);
+      if (path.startsWith("/api/changes")) waiting = c;
       int code = c.getResponseCode();
-      if (code == 401) return false;
-      if (code != 200) return true;
+      if (code == 401) return null;
+      if (code != 200) throw new IOException("answer " + code);
       ByteArrayOutputStream out = new ByteArrayOutputStream();
       byte[] part = new byte[8192];
       try (InputStream in = c.getInputStream()) { for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n); }
-      list = new JSONArray(out.toString("UTF-8"));
-    } finally { c.disconnect(); }
-    show(list);
-    return true;
+      return out.toString("UTF-8");
+    } finally { waiting = null; c.disconnect(); }
   }
 
   private void show(JSONArray list) throws JSONException {

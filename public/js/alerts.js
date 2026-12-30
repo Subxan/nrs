@@ -190,6 +190,64 @@ async function checkOrders() {
   lastOrders = sig;
 }
 
+// ---- what /alerts/mine has and nothing above shows: a room to clean, an order taken in or ready, a bill or a change asked for.
+// In the Android app the phone's own notification says it (android/, Listener.java).
+const IN_APP = Number(/NRSApp\/(\d+)/.exec(navigator.userAgent)?.[1] || 0);
+const APP_NOW = 2; // VERSION in android/build.sh
+async function checkMine() {
+  if (loggedOut() || IN_APP || !(can('housekeeping') || can('orders') || can('shift'))) return;
+  let list;
+  try { list = (await get('/alerts/mine')).filter((a) => /^(dirty|seen|cooked|bill|ask)\|/.test(a.key)); } catch { return; }
+  const keys = new Set(list.map((a) => a.key));
+  stack.querySelectorAll('.alert-card[data-mine]').forEach((c) => { if (!keys.has(c.dataset.mine)) c.remove(); });
+  const fresh = list.filter((a) => !seen.has(a.key) && !rung.has(a.key));
+  fresh.forEach((a) => rung.add(a.key));
+  // Several rooms at once are one card, the phone's screen isn't covered with them. One cleaned meanwhile goes off it.
+  const rooms = list.filter((a) => a.room && !seen.has(a.key));
+  const sig = rooms.map((a) => a.key).join();
+  const card = stack.querySelector('.alert-card[data-rooms]');
+  if ((card?.dataset.rooms || '') !== sig) {
+    card?.remove();
+    if (rooms.length) mineCard(rooms.length === 1 ? rooms[0] : { title: `${rooms.length} otaq təmizlənməlidir`, text: `Otaq ${rooms.map((a) => a.room).join(', ')}`, url: '#/housekeeping' }, rooms.map((a) => a.key), sig, fresh.some((a) => a.room));
+  }
+  if (!fresh.length) return;
+  // The page on the screen shows these itself: only the sound.
+  const onPage = (a) => (/^(bill|ask)/.test(a.key) && document.querySelector('[data-pos-places], .pos-screen')) || (a.key.startsWith('seen') && location.hash.startsWith('#/order'));
+  for (const a of fresh.filter((x) => !x.room && !onPage(x))) mineCard(a, [a.key]);
+  beep();
+}
+function mineCard(a, keys, rooms = '', news = true) {
+  const card = document.createElement('div');
+  card.className = 'alert-card good';
+  if (rooms) card.dataset.rooms = rooms; else [card.dataset.mine] = keys;
+  card.setAttribute('role', 'alert');
+  card.innerHTML = `<h3>${esc(a.title)}</h3><p>${esc(a.text)}</p>
+    <div class="btn-row">${location.hash.startsWith(a.url) ? '' : '<button class="btn small primary" data-x="open">Bax</button>'}<button class="btn small ${location.hash.startsWith(a.url) ? '' : 'ghost'}" data-x="close">Bağla</button>${askButton()}</div>`;
+  card.addEventListener('click', async (e) => {
+    const x = e.target.closest('[data-x]')?.dataset.x;
+    if (!x) return;
+    if (x === 'notify') { await Notification.requestPermission(); e.target.remove(); return; }
+    keys.forEach(remember);
+    card.remove();
+    if (x === 'open') location.hash = a.url;
+  });
+  stack.append(card);
+  if (news) notify(a.title, a.text, keys.at(-1), `/${a.url}`);
+}
+/** An app installed before the current one hears of news later: said once a day. */
+function oldApp() {
+  if (!IN_APP || IN_APP >= APP_NOW) return;
+  const day = nowStamp().slice(0, 10);
+  if (localStorage.getItem('app-asked') === day) return;
+  localStorage.setItem('app-asked', day);
+  const card = document.createElement('div');
+  card.className = 'alert-card';
+  card.innerHTML = `<h3>Proqramın yeni versiyası var</h3><p>Bildirişlər dərhal gəlsin deyə yeniləyin.</p>
+    <div class="btn-row"><a class="btn small primary" href="/app/nrs.apk" download>Yüklə</a><button class="btn small ghost" data-x>Sonra</button></div>`;
+  card.addEventListener('click', (e) => { if (e.target.closest('a, [data-x]')) card.remove(); });
+  stack.append(card);
+}
+
 let ticks = 0;
 async function check(tick) {
   checkRooms();
@@ -223,11 +281,13 @@ export function startAlerts() {
     stack.className = 'alert-stack noprint';
     document.body.append(stack);
     window.addEventListener('data-changed', () => setTimeout(check, 300, false));
+    window.addEventListener('live-change', () => { checkOrders(); checkMine(); check(true); });
+    oldApp();
   }
   clearInterval(orderTimer);
-  orderTimer = setInterval(checkOrders, 10 * 1000);
-  checkOrders();
+  orderTimer = setInterval(() => { checkOrders(); checkMine(); }, 20 * 1000);
+  checkOrders(); checkMine();
   clearInterval(timer);
-  timer = setInterval(check, 30 * 1000, true); // a waiting guest reaches housekeeping within half a minute
+  timer = setInterval(check, 30 * 1000, true); // live.js is quicker; this is the net under it, and for what only time brings
   check();
 }

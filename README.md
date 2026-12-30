@@ -27,7 +27,7 @@ Options (environment variables):
 ## Staff accounts and permissions
 
 Once any account exists, everyone must log in with their own username and password (sessions last 30 days).
-Administrators manage accounts and groups in **Ayarlar → İstifadəçilər**; everyone can change their own password with **Şifrəm**.
+Administrators manage accounts and groups in **Ayarlar → İstifadəçilər**; everyone can change their own name and password with **Məlumatlarım**.
 From the command line (this also resets a forgotten password; new accounts made here are administrators):
 
 ```sh

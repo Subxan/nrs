@@ -74,6 +74,9 @@ const unique = (fn) => {
   }
 };
 
+/** The name on the staff list of a signed-in person. */
+export const ownName = (user) => db.prepare('SELECT name FROM staff WHERE user_id = ?').get(user.id)?.name || pretty(user.username);
+
 export function registerStaffRoutes({ route, forbidden, groupFor }) {
   const isAdmin = (user) => !user || can(user, 'admin');
   const needAdmin = (user) => { if (!isAdmin(user)) throw new HttpError(403, 'Sistemə girişi yalnız administrator idarə edir', 'forbidden'); };
@@ -83,6 +86,16 @@ export function registerStaffRoutes({ route, forbidden, groupFor }) {
     return s;
   };
   const canSee = (user) => can(user, 'shift') || can(user, 'checkinout') || can(user, 'finance');
+
+  // One's own name as others see it: everybody may correct theirs, also without a right to the list.
+  route('POST', '/api/me', 'any', ({ body, user }) => {
+    if (!user) throw new HttpError(400, 'Hesab yoxdur');
+    ensureStaffForUsers();
+    const name = str(body.name, 60);
+    if (!name) throw new HttpError(400, 'Adınızı yazın');
+    unique(() => db.prepare('UPDATE staff SET name = ? WHERE user_id = ?').run(name, user.id));
+    return { name: ownName(user) };
+  });
 
   // The list. Administrators also get each person's login (username, group); others only names, roles, wages.
   route('GET', '/api/staff', 'any', ({ user }) => {

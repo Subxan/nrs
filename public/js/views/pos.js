@@ -103,19 +103,22 @@ export async function posPage(el, ctx) {
 // ------------------------------------------------------------------ what the waiters ask of the desk (src/orders.js)
 const NO_DESK = { requests: [], bills: [], cooking: [] };
 let desk = NO_DESK;
-let deskTimer;
+let deskTimer; let deskLook = null;
 /** Keeps it fresh while this page is open: the list of places is drawn anew, the sales screen only gets its strip. */
 function watchDesk(ctx) {
   clearInterval(deskTimer);
-  deskTimer = setInterval(async () => {
-    if (!ctx.isCurrent()) { clearInterval(deskTimer); return; }
+  window.removeEventListener('live-change', deskLook);
+  deskLook = async () => {
+    if (!ctx.isCurrent()) { clearInterval(deskTimer); window.removeEventListener('live-change', deskLook); return; }
     const fresh = await get('/orders/desk').catch(() => null);
     if (!fresh || !ctx.isCurrent() || JSON.stringify(fresh) === JSON.stringify(desk)) return;
     const strip = document.querySelector('[data-strip]');
     if (strip) { desk = fresh; strip.dispatchEvent(new Event('desk')); return; }
     if (document.querySelector('.modal-backdrop') || document.activeElement?.closest?.('[data-pos-places] input')) return;
     desk = fresh; redraw();
-  }, 8000);
+  };
+  window.addEventListener('live-change', deskLook);
+  deskTimer = setInterval(deskLook, 20000);
 }
 const changeText = (r) => (r.qty ? [r.qty !== r.was_qty && `${QTY(r.was_qty)} → ${QTY(r.qty)}`, r.note !== r.was_note && (r.note ? `qeyd: ${r.note}` : 'qeydsiz')].filter(Boolean).join(', ') : 'ləğv');
 const tabs = (on) => (can('finance') ? `<div class="seg" role="tablist">${[['', 'Satış', 'sale', can('shift')], ['?tab=menu', 'Menyu', 'menu', true], ['?tab=report', 'Hesabat', 'report', true]]
@@ -132,7 +135,7 @@ function printerForm(why = '') {
   let names = [];
   const list = (k, names, on) => `<option value="">seçilməyib</option>${k === 'receipt' ? '' : `<option value="${RECEIPT}" ${on === RECEIPT ? 'selected' : ''}>ayrıca printer yoxdur, çek printerindən çıxsın</option>`}${options(Object.fromEntries(names.map((n) => [n, named(n)])), on)}`;
   openModal({ title: 'Printerlər', icon: 'printer', subtitle: now.receipt ? `Bu kompüterdə çek birbaşa "${now.receipt}" printerinə gedir` : 'Bu kompüterdə çek Chrome-un çap pəncərəsi ilə çıxır',
-    body: `<form class="form">${why ? `<div class="alert warn">${icon('alert')}<div><strong>Sifariş çap olunmadı</strong><div>${esc(why)}</div></div></div>` : ''}<p>1. Çap köməkçisini yükləyin və açın. Bu kompüterdə bir dəfə etmək kifayətdir.</p>
+    body: `<form class="form">${why ? `<div class="alert warn">${icon('alert')}<div><strong>Sifariş çap olunmadı</strong><div>${esc(why)}</div></div></div>` : ''}<p>1. Çap köməkçisini yükləyin və açın. Bu kompüterdə bir dəfə etmək kifayətdir: pəncərəsiz işləyir və Windows ilə özü açılır.</p>
       <div class="btn-row"><button type="button" class="btn" data-helper>${icon('download')} Köməkçini yüklə</button></div>
       <p>2. Printerləri seçin. Chrome icazə soruşsa, icazə verin.</p>
       <div class="btn-row"><button type="button" class="btn" data-list>Printerləri göstər</button><button type="button" class="btn" data-net>Şəbəkədə axtar</button></div>
@@ -159,7 +162,9 @@ function printerForm(why = '') {
         try { say(...[await fn()].flat()); } catch (x) { say(x.message, true); } finally { b.disabled = false; }
       });
       ask('[data-list]', 'Yoxlanılır…', async () => {
-        ({ printers: names, ports } = await helperPrinters()); fill();
+        let v;
+        ({ printers: names, ports, v } = await helperPrinters()); fill();
+        if (!v) return ['Köməkçinin yeni versiyası pəncərəsiz işləyir. "Köməkçini yüklə" basıb faylı bir dəfə açın.', true];
         return guessPrinter('kitchen', names) || now.kitchen ? 'Siyahı hazırdır, seçib yadda saxlayın.' : ['Bu kompüterin Windows-unda METBEX adlı printer yoxdur. "Şəbəkədə axtar" basın.', true];
       });
       ask('[data-net]', 'Şəbəkə yoxlanılır, bir neçə saniyə çəkir…', async () => {

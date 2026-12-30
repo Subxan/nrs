@@ -78,6 +78,7 @@ test('the receipt as the printer takes it: strips of dots, then the cut; the hel
   assert.deepEqual([...job.subarray(-4)], [0x1d, 0x56, 0x42, 0]);
   const helper = fs.readFileSync(new URL('../public/printer/nrs-cap.txt', import.meta.url), 'latin1');
   assert.match(helper, /^<# :/); assert.equal(helper.split('__ORIGIN__').length, 2);
+  assert.match(helper, /\.Run\(.*-Hidden.*, 0, \$false\)/, 'no window is left open'); assert.doesNotMatch(helper.replace(/^#.*$/gm, ''), /WindowStyle Hidden/);
   assert.ok(/^[\x00-\x7f]*$/.test(helper));
   const code = helper.split('\n').filter((l) => !l.startsWith('#')).join('\n');
   assert.doesNotMatch(code, /PSCommandPath|ConvertTo-Json|CimInstance|CopyTo|new \w+ \{/, 'Windows 7 has PowerShell 2');

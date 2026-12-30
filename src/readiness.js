@@ -7,11 +7,18 @@
 // Shown on the dashboard, in the corner cards (reception and housekeeping), on the housekeeping board and
 // next to the arrival on the front desk.
 import { db, getSettings } from './db.js';
-import { today, nowStamp } from './util.js';
+import { today, nowStamp, writtenAt } from './util.js';
 
 {
   const have = new Set(db.prepare('PRAGMA table_info(reservations)').all().map((c) => c.name));
   if (!have.has('guest_waiting_at')) db.exec('ALTER TABLE reservations ADD COLUMN guest_waiting_at TEXT');
+}
+
+// When a room was marked dirty, by whom and why ('left', 'moved' or '' for by hand): what housekeeping is told of.
+db.exec("CREATE TABLE IF NOT EXISTS room_dirty (room_id INTEGER PRIMARY KEY, at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '', why TEXT NOT NULL DEFAULT '')");
+export function markRoom(id, status, by = '', why = '') {
+  db.prepare('UPDATE rooms SET housekeeping = ? WHERE id = ?').run(status, id);
+  if (status === 'dirty') db.prepare('INSERT OR REPLACE INTO room_dirty(room_id, at, by, why) VALUES (?, ?, ?, ?)').run(id, writtenAt(), by, why);
 }
 
 /** "14:00" from the settings, or the default. */

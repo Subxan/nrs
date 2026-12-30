@@ -10,14 +10,15 @@ import {
   knownDevice, deviceCookie, secondStepOn, checkCode, startSecondStep, turnOnSecondStep, turnOffSecondStep,
 } from './auth.js';
 import { resolveGuest, guestByFin, setFin, assertNotBlacklisted, assertNotAlike, registerGuestRoutes, autoRegular } from './guests.js';
-import { registerStaffRoutes } from './staff.js';
-import { readinessAlerts, readinessText, checkinTime } from './readiness.js';
+import { registerStaffRoutes, ownName } from './staff.js';
+import { readinessAlerts, readinessText, checkinTime, markRoom } from './readiness.js';
 import { registerFileRoutes, filesOfReservation, RawFile, MAX_FILE } from './files.js';
 import { registerPhoneRoutes, handlePhone } from './phone.js';
 import { registerBackupRoutes, Download, daysSinceDownload } from './backup.js';
 import { replay, remember } from './idempotency.js';
 import { registerPosRoutes, openBillOf, openBills } from './pos.js';
 import { registerOrderRoutes, orderAlerts } from './orders.js';
+import { changed, waitForChange } from './live.js';
 import { upkeep } from './upkeep.js';
 import { registerShiftRoutes, orderPaid, currentShiftId, openShift, stayDebts, assertPrice, activeStays, roomOccupant, addHours, hourRate, assertOnDuty, ROOM } from './shifts.js';
 
@@ -80,6 +81,7 @@ export async function handleApi(req, res, url) {
     const user = currentUser(req);
     if (url.pathname === '/api/health') return send(200, health());
     if (!user && authEnabled()) throw new HttpError(401, 'Daxil olmaq lazımdır', 'unauthorized');
+    if (req.method === 'GET' && url.pathname === '/api/changes') return waitForChange(req, res, url, user, send);
     let found = null;
     const pathParts = url.pathname.split('/');
     for (const r of routes) {
@@ -101,6 +103,7 @@ export async function handleApi(req, res, url) {
     const run = () => found.r.handler({ params: found.params, query, body, user });
     const result = at ? withClock(at, run) : await run();
     if (key) remember(key, user, url.pathname, result ?? { ok: true });
+    if (req.method !== 'GET' && !url.pathname.startsWith('/api/phone/')) changed(req.headers['x-tab']);
     if (result instanceof Download) return await result.sendTo(res);
     if (result instanceof RawFile) {
       res.writeHead(200, {
@@ -126,7 +129,7 @@ async function handleAuth(req, res, url, send) {
   if (route === 'GET /api/auth/me') {
     const enabled = authEnabled();
     const user = enabled ? currentUser(req) : null;
-    return send(200, { auth_enabled: enabled, logged_in: !enabled || !!user, user, second_step: !!user && secondStepOn(user.id), hotel_name: getSettings().hotel_name,
+    return send(200, { auth_enabled: enabled, logged_in: !enabled || !!user, user: user && { ...user, name: ownName(user) }, second_step: !!user && secondStepOn(user.id), hotel_name: getSettings().hotel_name,
       ...(!enabled || user ? { settings: getSettings() } : {}) }); // with it the page opens a request sooner
   }
   if (route === 'POST /api/auth/login') {
@@ -348,10 +351,10 @@ route('DELETE', '/api/rooms/:id', 'rooms', ({ params }) => {
   db.prepare('DELETE FROM rooms WHERE id = ?').run(id);
 });
 
-route('POST', '/api/rooms/:id/housekeeping', 'housekeeping', ({ params, body }) => {
+route('POST', '/api/rooms/:id/housekeeping', 'housekeeping', ({ params, body, user }) => {
   const id = int(params.id, 'id');
   roomById(id);
-  db.prepare('UPDATE rooms SET housekeeping = ? WHERE id = ?').run(oneOf(body.status, HOUSEKEEPING, 'Status'), id);
+  markRoom(id, oneOf(body.status, HOUSEKEEPING, 'Status'), who(user));
   return roomById(id);
 });
 
@@ -594,7 +597,7 @@ route('PUT', '/api/reservations/:id', 'reservations.edit', ({ params, body, user
   if (stayChanged) assertFree(room, d.check_in, d.check_out, id);
   if (ex.status === 'checked_in' && d.room_id !== ex.room_id) {
     if (room.housekeeping === 'out_of_order') throw new HttpError(409, `Otaq ${room.number} xidmətdən kənardır.`);
-    db.prepare(`UPDATE rooms SET housekeeping = 'dirty' WHERE id = ?`).run(ex.room_id); // room move
+    markRoom(ex.room_id, 'dirty', who(user), 'moved');
   }
   const fin = body.fin === undefined ? undefined : finNo(body.fin);
   const owner = guestByFin(fin);
@@ -704,7 +707,7 @@ route('POST', '/api/reservations/:id/checkout', 'checkinout', ({ params, body, u
   if (bal > 0 && !body.force) {
     throw new HttpError(409, `Qonağın hələ ${(bal / 100).toFixed(2).replace('.', ',')} borcu var.`, 'balance_due'); // rolls back
   }
-  db.prepare(`UPDATE rooms SET housekeeping = 'dirty' WHERE id = ?`).run(r.room_id);
+  markRoom(r.room_id, 'dirty', who(user), 'left');
   return { ...getReservation(id), clashes };
 }));
 
@@ -802,7 +805,7 @@ route('GET', '/api/alerts/rooms', 'any', ({ user }) => {
     rooms: readinessAlerts(occupiedNow()).map((a) => ({ ...a, text: readinessText(a) })) };
 });
 
-// What a phone in somebody's pocket should ring for (the Android app asks every minute; web/alerts.js has its own cards):
+// What a phone in somebody's pocket should ring for (the Android app; public/js/alerts.js shows them in a browser):
 // housekeeping: a room to clean and who is waiting for it; reception: a waiter's order; a waiter: their order was taken in.
 route('GET', '/api/alerts/mine', 'any', ({ user }) => {
   const out = [];
@@ -810,11 +813,10 @@ route('GET', '/api/alerts/mine', 'any', ({ user }) => {
     for (const a of readinessAlerts(occupiedNow()).filter((x) => x.level !== 'ready')) {
       out.push({ key: `ready|${a.reservation_id}|${a.level}`, title: a.level === 'waiting' ? `Otaq ${a.room_number}: qonaq gözləyir` : `Otaq ${a.room_number}: bu gün qonaq gəlir`, text: readinessText(a), url: '#/housekeeping' });
     }
-    const since = addHours(nowStamp(), -12);
-    for (const r of db.prepare(`SELECT r.id, r.number, MAX(COALESCE((SELECT MAX(ended_at) FROM stays s WHERE s.room_id = r.id AND s.status = 'out'), ''),
-        COALESCE((SELECT MAX(checked_out_at) FROM reservations v WHERE v.room_id = r.id AND v.status = 'checked_out'), '')) AS at
-      FROM rooms r WHERE r.housekeeping = 'dirty'`).all()) {
-      if (r.at >= since) out.push({ key: `dirty|${r.id}|${r.at}`, title: `Otaq ${r.number} təmizlənməlidir`, text: `Qonaq ${r.at.slice(11, 16)}-da çıxıb`, url: '#/housekeeping' });
+    const WHY = { left: 'qonaq çıxıb', moved: 'qonaq başqa otağa keçib' };
+    for (const r of db.prepare(`SELECT r.id, r.number, d.at, d.why FROM rooms r JOIN room_dirty d ON d.room_id = r.id
+      WHERE r.housekeeping = 'dirty' AND d.at >= ? AND d.by != ? ORDER BY d.at`).all(addHours(nowStamp(), -12), who(user))) {
+      out.push({ key: `dirty|${r.id}|${r.at}`, room: r.number, title: `Otaq ${r.number} təmizlənməlidir`, text: `${r.at.slice(11, 16)} · ${WHY[r.why] || 'resepşndən göndərilib'}`, url: '#/housekeeping' });
     }
   }
   return [...out, ...orderAlerts(user)];

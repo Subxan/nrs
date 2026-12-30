@@ -42,6 +42,9 @@ let quick = null; // while a page is being drawn from memory: address → the te
 export function forget() { writes++; memory.clear(); }
 export const drawFromMemory = () => (quick = new Map());
 export const endMemory = (q) => { if (quick === q) quick = null; };
+let drawing = null; // while a page is being drawn: address → the answer it was given, to see later whether it is still so
+export const startDrawing = () => (drawing = new Map());
+export const endDrawing = (d) => { if (drawing === d) drawing = null; };
 /** Asks again for what a page was drawn from; true if anything is different now. */
 export async function changedSince(q) {
   const plain = (t) => t.replace(/"now":"[^"]*"/g, '');
@@ -84,11 +87,13 @@ export async function get(path) {
   const stay = /^\/stays\/(-?\d+)$/.exec(path);
   const free = /^\/availability\?check_in=([\d-]+)&check_out=([\d-]+)(?:&exclude=(\d+))?$/.exec(path);
   const had = quick && !net.down && memory.get(key || path);
-  if (had && at - had.at < 10 * 60000) { quick.set(path, had.text); return JSON.parse(had.text); }
+  if (had && at - had.at < 10 * 60000) { quick.set(path, had.text); drawing?.set(path, had.text); return JSON.parse(had.text); }
   const before = writes;
   if (stay && stay[1] < 0) { const s = stayOffline(Number(stay[1])); if (s) return s; }
   try {
+    const mine = /^\/(alerts|orders\/new\?)/.test(path) ? null : drawing; // the corner cards ask for themselves
     const data = await ask(path, old || stay || free ? { timeout: 8000 } : {});
+    mine?.set(path, JSON.stringify(data));
     if (key) keep(key, data, at);
     if (before === writes && !(memory.get(key || path)?.at > at)) {
       memory.delete(key || path);

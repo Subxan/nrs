@@ -7,7 +7,7 @@
 //   restaurant     = income / 'Restoran'  (stay_id set when it goes on a guest's row)
 //   wages          = expense / 'Əmək haqqı' (staff_id set when paid to someone on the staff list)
 import { disconnectPhoneOf } from './phone.js';
-import { readinessAlerts, readinessText } from './readiness.js';
+import { readinessAlerts, readinessText, markRoom } from './readiness.js';
 import { db, tx, getSettings } from './db.js';
 import { HttpError, nowStamp, writtenAt, phoneNo, finNo, str, int, cents, oneOf, date } from './util.js';
 import { can } from './auth.js';
@@ -869,7 +869,7 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
     assertUsable(room, body.force);
     assertNotBooked(room, nowStamp(), s.due_at, body.force);
     db.prepare('UPDATE stays SET room_id = ?, price = ?, full_price = CASE WHEN full_price > 0 THEN MAX(0, full_price - ? + ?) ELSE 0 END WHERE id = ?').run(room.id, price, from.rate, room.rate, s.id);
-    if (!body.unused) db.prepare("UPDATE rooms SET housekeeping = 'dirty' WHERE id = ?").run(from.id);
+    if (!body.unused) markRoom(from.id, 'dirty', who(user), 'moved');
     logStayChange(s.id, who(user), 'room', from.number, room.number);
     const after = stayById(s.id);
     logStayChanges(s, after, who(user));
@@ -887,7 +887,7 @@ export function registerShiftRoutes({ route, requirePerm, insertTx, roomById, wh
       payStay(s.id, paid, user);
     }
     db.prepare(`UPDATE stays SET status = 'out', ended_at = ?, ended_by = ? WHERE id = ?`).run(nowStamp(), who(user), s.id);
-    db.prepare(`UPDATE rooms SET housekeeping = 'dirty' WHERE id = ?`).run(s.room_id);
+    markRoom(s.room_id, 'dirty', who(user), 'left');
     return stayById(s.id);
   }));
 

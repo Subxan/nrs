@@ -18,7 +18,7 @@ const newUid = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => 
 let draft = null; // { at: { label, check_uid | stay_id | reservation_id | place }, lines: { item id, or "id~n": { qty, note, price } }, note }
 let ui = { cat: null, q: '', cart: false };
 let data = null;
-let timer;
+let timer; let follow = null;
 const keep = () => write(DRAFT, draft && { user: me(), draft });
 const box = () => read(BOX, []);
 const mineWaiting = () => box().filter((x) => x.user === me());
@@ -50,14 +50,17 @@ export async function orderPage(el, ctx) {
   if (!ctx.isCurrent()) return;
   if (draft) menuScreen(el); else places(el);
   clearInterval(timer);
-  // How far one's orders are, which place wants its bill.
-  timer = setInterval(async () => {
-    if (!ctx.isCurrent()) { clearInterval(timer); return; }
+  window.removeEventListener('live-change', follow);
+  // How far one's orders are, which place wants its bill: at once (live.js), and now and then in any case.
+  follow = async () => {
+    if (!ctx.isCurrent()) { clearInterval(timer); window.removeEventListener('live-change', follow); return; }
     if (draft || document.querySelector('.modal-backdrop') || el.contains(document.activeElement?.closest?.('input'))) return;
     const fresh = await get('/orders/screen').catch(() => null);
     if (!fresh || !ctx.isCurrent() || draft || JSON.stringify(fresh) === JSON.stringify(data)) return;
     data = fresh; places(el);
-  }, 8000);
+  };
+  window.addEventListener('live-change', follow);
+  timer = setInterval(follow, 20000);
 }
 const redraw = () => window.dispatchEvent(new Event('data-changed'));
 const alive = (lines) => lines.filter((l) => l.state !== 'void');

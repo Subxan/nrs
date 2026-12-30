@@ -59,15 +59,30 @@ const unseen = () => db.prepare(`SELECT o.* FROM pos_orders o JOIN pos_checks c 
   .map(shape).filter((o) => o.lines.some((l) => l.state !== 'void'));
 const text = (o) => o.lines.filter((l) => l.state !== 'void').map((l) => `${l.qty === 100 ? '' : `${String(l.qty / 100).replace('.', ',')} × `}${l.name}`).join(', ');
 
+/** What waiters ask of the desk: changes to orders it has taken in, bills to print. */
+const deskList = () => ({
+  requests: db.prepare(`SELECT r.id, r.at, r.qty, r.note, l.qty AS was_qty, l.note AS was_note, l.name, l.sent_qty > 0 AS sent, l.check_id, o.waiter FROM pos_requests r JOIN pos_orders o ON o.id = r.order_id
+    JOIN pos_lines l ON l.uid = r.line_uid JOIN pos_checks c ON c.id = l.check_id WHERE r.result = '' AND l.state != 'void' AND c.status = 'open' ORDER BY r.id`).all()
+    .map(({ check_id, ...r }) => { const c = full(db.prepare('SELECT * FROM pos_checks WHERE id = ?').get(check_id)); return { ...r, check_uid: c.uid, place: placeName(c) }; }),
+  bills: db.prepare("SELECT * FROM pos_checks WHERE status = 'open' AND bill_state = 'asked' ORDER BY bill_at").all().map(full).map((c) => ({ check_uid: c.uid, place: placeName(c), at: c.bill_at, by: c.bill_by, total: c.total })),
+});
+
 /** Reception hears of orders; the owner only while they run the desk themselves. */
 const atDesk = (user) => { const s = openShift(); return can(user, 'shift') && (!user || !can(user, 'finance') || !s || s.opened_by === user.username); };
 
 /** For the phone app: new orders for whoever is at the desk, and "taken in" for the waiter who sent one. */
 export function orderAlerts(user) {
-  if (atDesk(user)) return unseen().map((o) => ({ key: `order|${o.uid}`, title: `Yeni sifariş: ${o.place}`, text: text(o), url: '#/pos' }));
+  if (atDesk(user)) {
+    const d = deskList();
+    return [...unseen().map((o) => ({ key: `order|${o.uid}`, title: `Yeni sifariş: ${o.place}`, text: text(o), url: '#/pos' })),
+      ...d.bills.map((b) => ({ key: `bill|${b.check_uid}|${b.at}`, title: `Hesab istəyir: ${b.place}`, text: `Ofisiant: ${b.by}`, url: '#/pos' })),
+      ...d.requests.map((r) => ({ key: `ask|${r.id}`, title: `${r.qty ? 'Dəyişiklik' : 'Ləğv'} sorğusu: ${r.place}`, text: `${r.name} · ${r.waiter}`, url: '#/pos' }))];
+  }
   if (!can(user, 'orders') || !user) return [];
-  return db.prepare('SELECT * FROM pos_orders WHERE by = ? AND seen_at > ? ORDER BY id DESC LIMIT 10').all(user.username, addHours(nowStamp(), -1)).map(shape)
-    .map((o) => ({ key: `seen|${o.uid}`, title: `Sifariş qəbul edildi: ${o.place}`, text: text(o), url: '#/order' }));
+  const lately = addHours(nowStamp(), -1);
+  return db.prepare('SELECT * FROM pos_orders WHERE by = ? AND (seen_at > ? OR ready_at > ?) ORDER BY id DESC LIMIT 10').all(user.username, lately, lately).map(shape).filter((o) => o.status !== 'gone')
+    .map((o) => (o.ready_at ? { key: `cooked|${o.uid}`, title: `Hazırdır: ${o.place}`, text: text(o), url: '#/order' }
+      : { key: `seen|${o.uid}`, title: `Sifariş qəbul edildi: ${o.place}`, text: text(o), url: '#/order' }));
 }
 
 export function registerOrderRoutes({ route, who, forbidden }) {
@@ -226,11 +241,7 @@ export function registerOrderRoutes({ route, who, forbidden }) {
   }));
 
   // What the desk has to do for the waiters: changes asked for, bills asked for, orders not brought out yet.
-  route('GET', '/api/orders/desk', 'shift', () => ({
-    requests: db.prepare(`SELECT r.id, r.at, r.qty, r.note, l.qty AS was_qty, l.note AS was_note, l.name, l.sent_qty > 0 AS sent, l.check_id, o.waiter FROM pos_requests r JOIN pos_orders o ON o.id = r.order_id
-      JOIN pos_lines l ON l.uid = r.line_uid JOIN pos_checks c ON c.id = l.check_id WHERE r.result = '' AND l.state != 'void' AND c.status = 'open' ORDER BY r.id`).all()
-      .map(({ check_id, ...r }) => { const c = full(db.prepare('SELECT * FROM pos_checks WHERE id = ?').get(check_id)); return { ...r, check_uid: c.uid, place: placeName(c) }; }),
-    bills: db.prepare("SELECT * FROM pos_checks WHERE status = 'open' AND bill_state = 'asked' ORDER BY bill_at").all().map(full).map((c) => ({ check_uid: c.uid, place: placeName(c), at: c.bill_at, by: c.bill_by, total: c.total })),
+  route('GET', '/api/orders/desk', 'shift', () => ({ ...deskList(),
     cooking: db.prepare("SELECT o.* FROM pos_orders o JOIN pos_checks c ON c.id = o.check_id WHERE c.status = 'open' AND o.ready_at IS NULL AND o.at > ? ORDER BY o.id").all(addHours(nowStamp(), -6)).map(shape)
       .filter((o) => o.status === 'seen' || o.status === 'printed'),
   }));

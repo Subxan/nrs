@@ -70,6 +70,20 @@ test('every login has a person on the list; a person may have no login', async (
   assert.equal((await admin.get('/staff/names')).data.rubabe, 'Rübabə');
 });
 
+test('everybody corrects their own name and nobody else\'s; the login stays', async () => {
+  const hk = as((await login('rubabe', 'staff-pass-1')).cookie);
+  assert.equal((await hk.get('/auth/me')).data.user.name, 'Rübabə');
+  assert.equal((await hk.get('/staff')).status, 403, 'the list itself is not for housekeeping');
+  const r = await hk.post('/me', { name: '  Rübabə Quliyeva ', role: 'Administrator', daily_wage: 99999 });
+  assert.deepEqual([r.status, r.data], [200, { name: 'Rübabə Quliyeva' }]);
+  const me = (await admin.get('/staff')).data.find((s) => s.username === 'rubabe');
+  assert.deepEqual([me.name, me.role, me.daily_wage], ['Rübabə Quliyeva', 'Xadimə', 2000]);
+  assert.equal((await hk.get('/staff/names')).data.rubabe, 'Rübabə Quliyeva');
+  assert.equal((await hk.post('/me', { name: ' ' })).status, 400);
+  assert.equal((await hk.post('/me', { name: 'Əli' })).status, 409, 'another person\'s name');
+  assert.equal((await hk.post('/me', { name: 'Rübabə' })).status, 200);
+});
+
 test('logins: added, regrouped and removed from the person; only administrators may', async () => {
   const groupsRes = await admin.post('/staff', { name: 'Kamal', role: 'Mühasib', daily_wage: 0,
     login: { username: 'kamal', password: 'staff-pass-1', group_id: groups['Mühasib'].id } });

@@ -108,6 +108,12 @@ export function xlsx({ name, cols, rows, merges = [], head = 0, filter = '' }) {
 }
 
 export function saveXlsx(sheet, file) {
+  if (window.NRSPhone) { // the phone app: its page can't save a file by itself (android/, MainActivity)
+    const bytes = xlsx(sheet); let s = '';
+    for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    window.NRSPhone.save(file, btoa(s));
+    return;
+  }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([xlsx(sheet)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
   a.download = file;

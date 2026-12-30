@@ -3,14 +3,20 @@ package uk.dimirror.nrs;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.*;
+import android.print.*;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.*;
 import android.webkit.*;
 import android.widget.*;
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 /** The hotel's program as an app: the site itself, whose pages follow from who has signed in, plus Listener's notifications. */
 public class MainActivity extends Activity {
@@ -40,11 +46,12 @@ public class MainActivity extends Activity {
     s.setMediaPlaybackRequiresUserGesture(false); // the sound of a new alert
     s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
     s.setTextZoom(100);
-    s.setUserAgentString(s.getUserAgentString() + " NRSApp/1");
+    s.setUserAgentString(s.getUserAgentString() + " NRSApp/2");
     CookieManager.getInstance().setAcceptCookie(true);
     web.setWebViewClient(new Pages());
     web.setWebChromeClient(new Asking());
-    web.setDownloadListener((url, ua, disposition, mime, size) -> outside(Uri.parse(url)));
+    web.setDownloadListener((url, ua, disposition, mime, size) -> download(url, disposition, mime));
+    web.addJavascriptInterface(new Phone(), "NRSPhone"); // only the program's own pages open here (Pages)
     if (state != null) web.restoreState(state);
     if (web.getUrl() == null) web.loadUrl(site + "/" + hash(getIntent()));
     if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -75,7 +82,7 @@ public class MainActivity extends Activity {
     try { startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))); } catch (ActivityNotFoundException e) { /* no such window here */ }
   }
 
-  @Override protected void onResume() { super.onResume(); web.onResume(); Listener.appOpen = true; Listener.start(this); }
+  @Override protected void onResume() { super.onResume(); web.onResume(); Listener.appOpen = true; Listener.start(this); if (failed) retry(); }
   @Override protected void onPause() { super.onPause(); web.onPause(); Listener.appOpen = false; CookieManager.getInstance().flush(); Listener.start(this); } // may have just signed in
   @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); web.saveState(b); }
   @Override protected void onDestroy() { web.destroy(); super.onDestroy(); }
@@ -85,11 +92,75 @@ public class MainActivity extends Activity {
     if (code == FILE && picking != null) { picking.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data)); picking = null; }
   }
 
+  private static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  private void say(String s) { runOnUiThread(() -> Toast.makeText(this, s, Toast.LENGTH_LONG).show()); }
+
+  /** Into the phone's Downloads. Returns its address there, or null on a phone too old to have one. */
+  private Uri keep(String name, String mime, InputStream in) throws IOException {
+    if (Build.VERSION.SDK_INT < 29) { // the public folder needs a permission there: the app's own, shown in "Downloads" all the same
+      File f = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), name);
+      try (OutputStream o = new FileOutputStream(f)) { copy(in, o); }
+      getSystemService(DownloadManager.class).addCompletedDownload(name, name, true, mime, f.getPath(), Math.max(1, f.length()), true);
+      return null;
+    }
+    ContentValues v = new ContentValues();
+    v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+    v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+    v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+    Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+    try (OutputStream o = getContentResolver().openOutputStream(u)) { copy(in, o); } catch (IOException e) { getContentResolver().delete(u, null, null); throw e; } // no half files
+    return u;
+  }
+  private static void copy(InputStream in, OutputStream out) throws IOException {
+    byte[] part = new byte[65536];
+    for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
+  }
+
+  /** A file only a signed-in person gets (a copy of the database): fetched with the page's cookie. */
+  private void download(String url, String disposition, String mime) {
+    if (!url.startsWith(site + "/api/")) { outside(Uri.parse(url)); return; }
+    String name = URLUtil.guessFileName(url, disposition, mime);
+    say("Yüklənir: " + name);
+    new Thread(() -> {
+      try {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+          c.setConnectTimeout(15000); c.setReadTimeout(60000); c.setInstanceFollowRedirects(false);
+          c.setRequestProperty("Cookie", String.valueOf(CookieManager.getInstance().getCookie(site)));
+          if (c.getResponseCode() != 200) throw new IOException("answer " + c.getResponseCode());
+          try (InputStream in = c.getInputStream()) { keep(name, mime, in); }
+        } finally { c.disconnect(); }
+        say("Yükləmələr qovluğuna yazıldı: " + name);
+      } catch (IOException | RuntimeException e) { say("Fayl yüklənmədi, yenidən yoxlayın"); }
+    }).start();
+  }
+
+  /** What a page can't do inside an app: keep a file it made itself, and print. */
+  private class Phone {
+    @JavascriptInterface public void save(String file, String base64) {
+      String name = file.replaceAll("[\\\\/:*?\"<>|]", "-");
+      try {
+        Uri u = keep(name, XLSX, new ByteArrayInputStream(android.util.Base64.decode(base64, android.util.Base64.DEFAULT)));
+        say("Yükləmələr qovluğuna yazıldı: " + name);
+        if (u != null) try {
+          startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(u, XLSX).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (ActivityNotFoundException e) { /* nothing here opens Excel files: it is in Downloads */ }
+      } catch (IOException | RuntimeException e) { say("Fayl yazılmadı"); }
+    }
+    @JavascriptInterface public void print() {
+      runOnUiThread(() -> getSystemService(PrintManager.class).print("NRS", web.createPrintDocumentAdapter("NRS"), new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build()));
+    }
+  }
+
   private void outside(Uri u) {
     String scheme = String.valueOf(u.getScheme());
     if (!scheme.matches("https?|tel|mailto")) return;
     try { startActivity(new Intent(scheme.equals("tel") ? Intent.ACTION_DIAL : Intent.ACTION_VIEW, u)); } catch (ActivityNotFoundException e) { Toast.makeText(this, "Açmaq üçün proqram yoxdur", Toast.LENGTH_SHORT).show(); }
   }
+
+  private final Runnable again = () -> { if (failed && Listener.appOpen) web.reload(); };
+  /** Without a connection the app tries by itself too (the moment after an update there often is none). */
+  private void retry() { offline.removeCallbacks(again); offline.postDelayed(again, 3000); }
 
   private View offlineView() {
     LinearLayout l = new LinearLayout(this);
@@ -115,7 +186,12 @@ public class MainActivity extends Activity {
       return true;
     }
     @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap i) { failed = false; }
-    @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) { if (r.isForMainFrame()) { failed = true; offline.setVisibility(View.VISIBLE); } }
+    @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+      if (!r.isForMainFrame()) return;
+      failed = true;
+      offline.setVisibility(View.VISIBLE);
+      retry();
+    }
     @Override public void onPageFinished(WebView v, String url) { if (!failed) offline.setVisibility(View.GONE); }
   }
 

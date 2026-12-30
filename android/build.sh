@@ -5,7 +5,7 @@
 # only when it is signed with the same key.
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION=1
+VERSION=2
 SITE=${SITE:-https://nrs.dimirror.uk}
 OUT=$(realpath -m "${OUT:-../public/app/nrs.apk}")
 SDK=${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}

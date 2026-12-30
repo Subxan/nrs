@@ -15,9 +15,10 @@ import { shiftReportPage } from './views/shiftReport.js';
 import { expensesPage } from './views/expenses.js';
 import { startAlerts } from './alerts.js';
 import { net } from './net.js';
+import { startLive } from './live.js';
 import { clearDrafts, draftsFor } from './draft.js';
 import { offlinePage, drawBar, waitingCount } from './offline.js';
-import { clearKept, flush, drawFromMemory, endMemory, changedSince } from './outbox.js';
+import { clearKept, flush, drawFromMemory, endMemory, changedSince, startDrawing, endDrawing, forget } from './outbox.js';
 import { startVisit, seen, endVisit } from './visits.js';
 import { speedPage } from './views/speed.js';
 import { startIcons, icon } from './icons.js';
@@ -121,6 +122,31 @@ async function bringUpToDate(id, used) {
   if (id !== renderId) return;
   if (changed && !touched) render({ quick: true, again: true }); else markRefresh('');
 }
+// Somebody saved something elsewhere (live.js): the page asks again for what it shows and is drawn anew only if that is
+// different now, never under somebody's hands: not while typing, with a window or a menu open, or on the sales screen.
+let shown = { id: 0, answers: new Map() };
+let looking = false; let again = false;
+const inHand = () => busy() || view.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+async function followChanges() {
+  if (looking) { again = true; return; }
+  if (!booted || loggedOut() || net.down || document.hidden) return; // hidden: asked when it is looked at again
+  looking = true;
+  try {
+    do {
+      again = false;
+      const { id, answers } = shown;
+      if (id !== renderId || !answers.size || view.querySelector('.pos-screen, .ord')) break; // those two follow by themselves
+      forget();
+      const differs = await changedSince(answers).catch(() => false);
+      if (differs && id === renderId) {
+        for (let n = 0; inHand() && id === renderId && n < 600; n++) await new Promise((r) => { setTimeout(r, 1000); });
+        if (id === renderId && !inHand()) await render();
+      }
+      await new Promise((r) => { setTimeout(r, 1500); }); // a busy minute doesn't keep an old computer drawing
+    } while (again);
+  } finally { looking = false; }
+}
+window.addEventListener('live-change', followChanges);
 const QUICK = /^\/(dashboard|shift|pos|map|housekeeping|reservations|guests|money|shift-report|expenses)?$/;
 
 async function render({ quick = false, open = false, again = false } = {}) {
@@ -164,7 +190,9 @@ async function render({ quick = false, open = false, again = false } = {}) {
   }
   const used = quick && !qs && QUICK.test(path) ? drawFromMemory() : null;
   try {
-    try { await page(view, ctx); } finally { endMemory(used); }
+    const answers = startDrawing();
+    try { await page(view, ctx); } finally { endMemory(used); endDrawing(answers); }
+    if (id === renderId) { shown = { id, answers }; if (!open) touched = false; } // drawn anew: nothing typed is left on it
     if (visit) endVisit(visit);
     if (id === renderId) addHeadTools();
     if (id === renderId && used?.size && !again) bringUpToDate(id, used);
@@ -178,9 +206,10 @@ async function render({ quick = false, open = false, again = false } = {}) {
   }
 }
 
+const loadStaffNames = () => get('/staff/names').then((n) => Object.assign(staffNames, n)).catch(() => {});
 export async function loadSettings(known) {
   Object.assign(settings, known || await get('/settings'));
-  get('/staff/names').then((n) => Object.assign(staffNames, n)).catch(() => {});
+  loadStaffNames();
   document.getElementById('hotel-name').textContent = settings.hotel_name;
   document.title = `${settings.hotel_name} · Otel idarəetməsi`;
 }
@@ -228,9 +257,8 @@ async function start() {
   document.body.classList.remove('offline-boot');
   session.user = me.user;
   session.authEnabled = me.auth_enabled;
-  document.getElementById('whoami').textContent = me.user ? me.user.username : 'Hesabsız rejim';
+  showMyName();
   document.getElementById('whogroup').textContent = me.user ? me.user.group_name : 'giriş qurulmayıb';
-  document.getElementById('avatar').textContent = me.user ? me.user.username.slice(0, 1).toUpperCase() : 'H';
   document.querySelectorAll('[data-account]').forEach((e) => { e.hidden = !me.user; });
   applyPermissions();
   document.body.classList.remove('booting');
@@ -239,6 +267,7 @@ async function start() {
   await loadSettings(me.settings).catch((e) => toast(e.message, 'error'));
   // The owner / manager / accountant starts on the dashboard: everything at a glance.
   if (can('finance') && ['', '#', '#/'].includes(location.hash)) history.replaceState(null, '', '#/dashboard');
+  startLive();
   render({ open: true });
   startAlerts();
   if (can('checkinout') || can('reservations.edit') || can('guests')) setTimeout(() => prepareReader().catch(() => {}), 60000);
@@ -311,12 +340,18 @@ document.addEventListener('click', (e) => {
     const d = btn.parentElement.querySelector('.dropdown');
     d.hidden = !d.hidden;
     btn.setAttribute('aria-expanded', String(!d.hidden));
+    d.style.transform = '';
+    const { left } = d.getBoundingClientRect(); // on a phone it would begin outside the screen
+    if (!d.hidden && left < 8) d.style.transform = `translateX(${Math.ceil(8 - left)}px)`;
   }
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') document.querySelectorAll('.menu-wrap .dropdown').forEach((d) => { d.hidden = true; });
 });
-document.getElementById('change-pass').addEventListener('click', changeOwnPassword);
+document.getElementById('my-details').addEventListener('click', openMyDetails);
+// Of no use inside the phone app: it is installed already.
+if (/NRSApp\//.test(navigator.userAgent)) document.querySelectorAll('[data-web]').forEach((e) => e.remove());
+if (window.NRSPhone) window.print = () => window.NRSPhone.print(); // an app's page can't print by itself (android/, MainActivity)
 document.getElementById('second-step').addEventListener('click', openSecondStep);
 document.getElementById('logout').addEventListener('click', async () => {
   const n = waitingCount();
@@ -344,25 +379,46 @@ window.addEventListener('permission-denied', () => {
   start().catch(() => {});
 });
 
-function changeOwnPassword() {
+function showMyName() {
+  const name = session.user ? session.user.name || session.user.username : '';
+  document.getElementById('whoami').textContent = name || 'Hesabsız rejim';
+  document.getElementById('avatar').textContent = name ? name.slice(0, 1).toLocaleUpperCase('az') : 'H';
+}
+
+/** One's own name as others see it (staff list, receipts, shifts) and one's password, in one window. */
+function openMyDetails() {
+  const { username, name } = session.user;
   openModal({
-    title: 'Şifrəni dəyiş',
+    title: 'Məlumatlarım',
+    subtitle: `Giriş adı: ${username}`,
     body: `
       <form class="form">
-        <input type="text" name="username" value="${esc(session.user?.username)}" autocomplete="username" hidden>
-        <label class="field"><span>Hazırkı şifrə</span><input type="password" name="current" autocomplete="current-password" required></label>
-        <label class="field"><span>Yeni şifrə</span><input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
-        <label class="field"><span>Yeni şifrəni təkrarlayın</span><input type="password" name="password2" autocomplete="new-password" required></label>
+        <input type="text" name="username" value="${esc(username)}" autocomplete="username" hidden>
+        <label class="field"><span>Ad Soyad *</span><input name="name" value="${esc(name || '')}" maxlength="60" autocomplete="name" required></label>
+        <h3>Şifrəni dəyiş</h3>
+        <p class="hint">Dəyişmirsinizsə, boş saxlayın.</p>
+        <label class="field"><span>Hazırkı şifrə</span><input type="password" name="current" autocomplete="current-password"></label>
+        <label class="field"><span>Yeni şifrə</span><input type="password" name="password" autocomplete="new-password"></label>
+        <label class="field"><span>Yeni şifrəni təkrarlayın</span><input type="password" name="password2" autocomplete="new-password"></label>
         <p class="hint">Ən azı 8 simvol. Digər cihazlardakı girişləriniz bağlanacaq.</p>
         <div class="form-error" hidden></div>
         <footer class="modal-foot"><button type="button" class="btn" data-close>İmtina</button><button type="submit" class="btn primary">Yadda saxla</button></footer>
       </form>`,
     onMount(el, close) {
       handleForm(el.querySelector('form'), async (v) => {
-        if (v.password !== v.password2) throw new Error('Yeni şifrələr eyni deyil');
-        await post('/auth/password', { current: v.current, password: v.password });
+        const newPass = v.password || v.password2;
+        if (newPass && !v.current) throw new Error('Hazırkı şifrəni yazın');
+        if (newPass && v.password !== v.password2) throw new Error('Yeni şifrələr eyni deyil');
+        if (newPass && v.password.length < 8) throw new Error('Yeni şifrə ən azı 8 simvol olmalıdır');
+        if (v.name.trim() !== session.user.name) {
+          session.user.name = (await post('/me', { name: v.name })).name;
+          showMyName();
+          await loadStaffNames();
+        }
+        if (newPass) await post('/auth/password', { current: v.current, password: v.password });
         close();
-        toast('Şifrəniz dəyişdirildi');
+        toast(newPass ? 'Yadda saxlanıldı, şifrəniz dəyişdi' : 'Yadda saxlanıldı');
+        window.dispatchEvent(new Event('data-changed'));
       });
     },
   });

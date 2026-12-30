@@ -24,13 +24,13 @@ export class NoHelper extends Error {}
 
 async function call(path, opts = {}) {
   let r;
-  try { r = await fetch(HELPER + path, opts); } catch { throw new NoHelper('Çap köməkçisi cavab vermir. Kompüterdə "NRS cap" pəncərəsi açıq olmalıdır.'); }
+  try { r = await fetch(HELPER + path, opts); } catch { throw new NoHelper('Çap köməkçisi cavab vermir. Kompüteri yenidən başladın, olmasa Restoran → Printerlər → "Köməkçini yüklə" basıb faylı açın.'); }
   const body = await r.json().catch(() => ({}));
   if (r.status === 404) throw new Error('Çap köməkçisi köhnədir. "Köməkçini yüklə" basıb yeni faylı açın.');
   if (!r.ok) throw new Error(body.error === 'origin' ? 'Çap köməkçisi başqa sayt üçün qurulub, onu yenidən yükləyin.' : `Printer çap etmədi: ${body.error || r.status}`);
   return body;
 }
-/** { printers: names, ports: { name: network address } } */
+/** { printers: names, ports: { name: network address }, v: 2 for the one that needs no open window } */
 export const helperPrinters = async () => ({ ports: {}, ...(await call('/printers')) });
 // A printer on the hotel's network that Windows here doesn't know: "ip:192.168.1.50". The helper sends to such addresses only.
 export const LAN_IP = /^(192\.168|10\.(25[0-5]|2[0-4]\d|1?\d?\d)|172\.(1[6-9]|2\d|3[01]))\.(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)$/;
